@@ -16,6 +16,7 @@ import { ObjectElementContainer } from '../../dom/replaced-elements/object-eleme
 import { ProgressElementContainer } from '../../dom/replaced-elements/progress-element-container';
 import { SVGElementContainer } from '../../dom/replaced-elements/svg-element-container';
 import {
+    ClipEffect,
     EffectTarget,
     IElementEffect,
     isClipEffect,
@@ -26,6 +27,8 @@ import {
     isPath2DClipEffect,
     isTransformEffect,
     OpacityEffect,
+    OverflowClipEffect,
+    Path2DClipEffect,
 } from '../effects';
 import { FontMetrics } from '../font-metrics';
 import { Renderer } from '../renderer';
@@ -331,11 +334,23 @@ export class CanvasRenderer extends Renderer {
 
         this._activeEffects.push(...savedActiveEffects);
 
-        // Ancestor clips (overflow / clip-path / clip:rect) that were active when
-        // this stack began must still clip the composited result. Capture them
-        // before unwinding so we can re-apply them in device space below.
-        const ancestorClips = savedActiveEffects.filter(
-            effect => isClipEffect(effect) || isOverflowClipEffect(effect) || isPath2DClipEffect(effect),
+        // Ancestor clips (overflow / clip-path / clip:rect) must still clip the
+        // composited result; they are re-applied in device space below.
+        // They are taken from this stack's computed effects (minus its own, which
+        // were applied inside the offscreen), not from `_activeEffects`: the latter
+        // still holds whatever the previously painted element applied (effects are
+        // only unwound by the next applyEffects()), e.g. the clip-path of a
+        // preceding sibling, which then clipped this whole stack away.
+        const ownEffects = new Set(stack.element.effects);
+        const computed = [
+            ...stack.element.getEffects(EffectTarget.BACKGROUND_BORDERS),
+            ...stack.element.getEffects(EffectTarget.CONTENT),
+        ];
+        const ancestorClips = computed.filter(
+            (effect, index): effect is ClipEffect | OverflowClipEffect | Path2DClipEffect =>
+                computed.indexOf(effect) === index &&
+                !ownEffects.has(effect) &&
+                (isClipEffect(effect) || isOverflowClipEffect(effect) || isPath2DClipEffect(effect)),
         );
 
         // Pop all active ancestor effects from the main ctx so we can use
