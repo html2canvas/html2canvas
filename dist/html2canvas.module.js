@@ -5489,7 +5489,7 @@ var scaleLengthPercentage = function (token, factor) {
     return __assign(__assign({}, token), { number: token.number * factor });
 };
 /** Scale an absolute Length token (DIMENSION or NUMBER) by `factor`. */
-var scaleLength = function (token, factor) { return (__assign(__assign({}, token), { number: token.number * factor })); };
+var scaleLength$1 = function (token, factor) { return (__assign(__assign({}, token), { number: token.number * factor })); };
 var CSSParsedDeclaration = /** @class */ (function () {
     function CSSParsedDeclaration(context, declaration, zoomFactor) {
         if (zoomFactor === void 0) { zoomFactor = 1; }
@@ -5669,9 +5669,9 @@ var CSSParsedDeclaration = /** @class */ (function () {
                 this.textUnderlineOffset *= z_1;
             }
             // box-shadow: scale offsetX, offsetY, blur, spread
-            this.boxShadow = this.boxShadow.map(function (shadow) { return (__assign(__assign({}, shadow), { offsetX: scaleLength(shadow.offsetX, z_1), offsetY: scaleLength(shadow.offsetY, z_1), blur: scaleLength(shadow.blur, z_1), spread: scaleLength(shadow.spread, z_1) })); });
+            this.boxShadow = this.boxShadow.map(function (shadow) { return (__assign(__assign({}, shadow), { offsetX: scaleLength$1(shadow.offsetX, z_1), offsetY: scaleLength$1(shadow.offsetY, z_1), blur: scaleLength$1(shadow.blur, z_1), spread: scaleLength$1(shadow.spread, z_1) })); });
             // text-shadow: scale offsetX, offsetY, blur
-            this.textShadow = this.textShadow.map(function (shadow) { return (__assign(__assign({}, shadow), { offsetX: scaleLength(shadow.offsetX, z_1), offsetY: scaleLength(shadow.offsetY, z_1), blur: scaleLength(shadow.blur, z_1) })); });
+            this.textShadow = this.textShadow.map(function (shadow) { return (__assign(__assign({}, shadow), { offsetX: scaleLength$1(shadow.offsetX, z_1), offsetY: scaleLength$1(shadow.offsetY, z_1), blur: scaleLength$1(shadow.blur, z_1) })); });
             // transform: scale the translation components (e=matrix[4], f=matrix[5])
             if (this.transform !== null) {
                 this.transform = [
@@ -9185,6 +9185,31 @@ var isReflectEffect = function (effect) { return effect.type === 8 /* EffectType
 var SMALL_IMAGE = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
 var SAMPLE_TEXT = 'Hidden Text';
+/**
+ * Pins the layout-affecting properties of the measuring nodes with inline
+ * styles, so page CSS (e.g. `img { display: block; height: 60px }`) cannot
+ * change the measurement.
+ */
+var resetMeasureStyles = function (container, span, img) {
+    for (var _i = 0, _a = [container, span, img]; _i < _a.length; _i++) {
+        var el = _a[_i];
+        el.style.margin = '0';
+        el.style.padding = '0';
+        el.style.border = '0';
+        el.style.float = 'none';
+        el.style.position = 'static';
+        el.style.transform = 'none';
+    }
+    container.style.display = 'block';
+    container.style.writingMode = 'horizontal-tb';
+    span.style.display = 'inline';
+    span.style.verticalAlign = 'baseline';
+    img.style.display = 'inline';
+    img.style.width = '1px';
+    img.style.height = '1px';
+    img.style.minWidth = img.style.minHeight = '0';
+    img.style.maxWidth = img.style.maxHeight = 'none';
+};
 var FontMetrics = /** @class */ (function () {
     function FontMetrics(document, baselineAdjustment) {
         if (baselineAdjustment === void 0) { baselineAdjustment = 2; }
@@ -9214,6 +9239,7 @@ var FontMetrics = /** @class */ (function () {
         span.style.fontSize = fontSize;
         span.style.margin = '0';
         span.style.padding = '0';
+        resetMeasureStyles(container, span, img);
         span.appendChild(this._document.createTextNode(SAMPLE_TEXT));
         container.appendChild(span);
         container.appendChild(img);
@@ -9257,6 +9283,7 @@ var FontMetrics = /** @class */ (function () {
             span.style.fontSize = fontSize;
             span.style.margin = '0';
             span.style.padding = '0';
+            resetMeasureStyles(container, span, img);
             span.appendChild(this._document.createTextNode(SAMPLE_TEXT));
             container.appendChild(span);
             container.appendChild(img);
@@ -10580,6 +10607,20 @@ var offCanvasShift = function (ctx) {
     var _a = ctx.canvas, width = _a.width, height = _a.height;
     return 4 * Math.max(width, height) + 1000;
 };
+/**
+ * Uniform scale of the context transform (device px per user-space px).
+ * `ctx.filter` and `shadowBlur` lengths are in device pixels and ignore the
+ * transform, so user-space blur radii must be multiplied by this factor
+ * (covers `options.scale` and CSS transforms such as `scale()`).
+ */
+var transformScale = function (ctx) {
+    if (typeof ctx.getTransform !== 'function') {
+        return 1;
+    }
+    var m = ctx.getTransform();
+    var s = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c));
+    return isFinite(s) && s > 0 ? s : 1;
+};
 /** Same colour, fully opaque (the shadow takes its alpha from the source). */
 var opaque = function (color) { return asString(((color & 0xffffff00) | 0xff) >>> 0); };
 /**
@@ -10602,11 +10643,13 @@ function paintShadowOnly(ctx, sigma, shadowColor, offsetX, offsetY, draw) {
     ctx.restore();
 }
 /**
- * Draws an image blurred by `sigma` device pixels. The image is expected to be
- * painted in a single colour (`color`), as for text-shadow layers.
+ * Draws an image blurred by `blur` user-space pixels (standard deviation).
+ * The image is expected to be painted in a single colour (`color`), as for
+ * text-shadow layers.
  */
-function drawImageBlurred(ctx, image, sigma, color, sx, sy, sw, sh, dx, dy, dw, dh) {
+function drawImageBlurred(ctx, image, blur, color, sx, sy, sw, sh, dx, dy, dw, dh) {
     var _a;
+    var sigma = blur * transformScale(ctx);
     if (sigma <= 0) {
         ctx.drawImage(image, sx, sy, sw, sh, dx, dy, dw, dh);
         return;
@@ -10622,12 +10665,14 @@ function drawImageBlurred(ctx, image, sigma, color, sx, sy, sw, sh, dx, dy, dw, 
     paintShadowOnly(ctx, sigma, opaque(color), 0, 0, function () { return ctx.drawImage(image, sx, sy, sw, sh, dx, dy, dw, dh); });
 }
 /**
- * Fills the path produced by `buildPath` with `color`, blurred by `sigma`
- * device pixels. `buildPath(deviceShift)` must begin a new path; any part built
- * in device space (identity transform) must be offset by `deviceShift`.
+ * Fills the path produced by `buildPath` with `color`, blurred by `blur`
+ * user-space pixels (standard deviation). `buildPath(deviceShift)` must begin a
+ * new path; any part built in device space (identity transform) must be offset
+ * by `deviceShift`.
  */
-function fillBlurred(ctx, sigma, color, buildPath) {
+function fillBlurred(ctx, blur, color, buildPath) {
     var _a;
+    var sigma = blur * transformScale(ctx);
     if (sigma <= 0 || supportsCanvasFilter((_a = ctx.canvas.ownerDocument) !== null && _a !== void 0 ? _a : document)) {
         ctx.save();
         if (sigma > 0) {
@@ -10648,12 +10693,38 @@ function fillBlurred(ctx, sigma, color, buildPath) {
 // ---------------------------------------------------------------------------
 // Full filter list (filter / backdrop-filter)
 // ---------------------------------------------------------------------------
+/** Copy of a length with its value multiplied by `scale`. */
+var scaleLength = function (length, scale) { return (__assign(__assign({}, length), { number: length.number * scale })); };
+/**
+ * Converts the CSS-px lengths of a filter list (blur radius, drop-shadow
+ * offsets and blur) to device pixels. Colour functions are unit-less.
+ */
+function scaleFilterList(filters, scale) {
+    if (scale === 1) {
+        return filters;
+    }
+    return filters.map(function (f) {
+        if (f.type === 1 /* FilterType.BLUR */) {
+            return __assign(__assign({}, f), { radius: scaleLength(f.radius, scale) });
+        }
+        if (f.type === 0 /* FilterType.DROP_SHADOW */) {
+            var ds = f;
+            return __assign(__assign({}, ds), { offsetX: scaleLength(ds.offsetX, scale), offsetY: scaleLength(ds.offsetY, scale), blur: scaleLength(ds.blur, scale) });
+        }
+        return f;
+    });
+}
 /**
  * Draws `source` into `target` (same size, identity transform) through the
  * filter list. Uses `ctx.filter` when supported, the fallback otherwise.
+ *
+ * `source` / `target` are in device pixels while filter lengths are in CSS
+ * pixels: `scale` (device px per CSS px, i.e. `options.scale`) converts them.
  */
-function applyCanvasFilters(pool, source, target, filters) {
+function applyCanvasFilters(pool, source, target, cssFilters, scale) {
     var _a;
+    if (scale === void 0) { scale = 1; }
+    var filters = scaleFilterList(cssFilters, scale);
     var targetCtx = target.getContext('2d');
     if (supportsCanvasFilter((_a = target.ownerDocument) !== null && _a !== void 0 ? _a : document)) {
         targetCtx.filter = filterListToString(filters);
@@ -11269,6 +11340,43 @@ function renderTextWithLetterSpacing(state, text, letterSpacing, baseline, writi
 // Decoration lines
 // ---------------------------------------------------------------------------
 /**
+ * Real alphabetic baseline from html2canvas' adjusted one (`bounds.top +
+ * FontMetrics.baseline`), measured against native rendering: 1px above it on
+ * Chromium / WebKit, equal on Firefox.
+ */
+var realBaseline = function (state, adjustedBaselineY) {
+    return state.isFirefox ? adjustedBaselineY : adjustedBaselineY - 1;
+};
+/**
+ * Default (`auto` / `from-font`) underline of the engine html2canvas runs in:
+ * `thickness` of the line and `offset` of its top below the baseline, in px.
+ * Canvas exposes no underline metrics, so these are fitted on native rendering
+ * (Roboto, DejaVu Serif/Sans, 12–64px, mostly within 1px):
+ *  - Chromium: thickness fs/11, top 0.06em below the baseline (font-independent);
+ *  - WebKit:   thickness ≈ fs/16, top half a thickness below (font-independent);
+ *  - Firefox:  thickness fs/21, top 0.09em below. Firefox uses the font's own
+ *    underline metrics, so this is only an average: fonts with a low underline
+ *    (DejaVu) end up a few px too high.
+ */
+function autoUnderlineMetrics(state, fontSizePx) {
+    if (state.isFirefox) {
+        return { thickness: Math.max(1, Math.floor(fontSizePx / 21)), offset: Math.round(fontSizePx * 0.09) };
+    }
+    if (isBlink(state)) {
+        return { thickness: Math.max(1, Math.round(fontSizePx / 11)), offset: Math.round(fontSizePx * 0.06) };
+    }
+    var thickness = Math.max(1, Math.ceil(fontSizePx / 16 - 0.2));
+    return { thickness: thickness, offset: Math.max(1, Math.round(thickness / 2)) };
+}
+/**
+ * Top of the overline, `top` being the top of the content area. Firefox and
+ * WebKit draw it inside, from that edge; Chromium draws it just outside
+ * (measured on native rendering, horizontal and sideways).
+ */
+function overlineY(state, top, thickness) {
+    return Math.round(isBlink(state) ? top - thickness : top);
+}
+/**
  * Blink engine (Chrome, Edge, Opera…). `state.isChrome` relies on `window.chrome`,
  * which headless Chromium does not define, so the user agent is checked too.
  */
@@ -11293,7 +11401,7 @@ function lineThroughY(state, top, adjustedBaseline, thickness, fontSizePx) {
     // to the measured baseline (see CanvasRenderer), remove it for the real one.
     var baseline = top + adjustedBaseline - 2;
     if (isBlink(state)) {
-        return Math.round(baseline - 0.3 * fontSizePx - thickness / 2);
+        return Math.round(baseline - 0.3 * fontSizePx - thickness / 2 + 0.5);
     }
     return Math.round(baseline - 0.27 * fontSizePx - thickness / 2) + 1;
 }
@@ -11695,35 +11803,74 @@ function _renderTextDecorations(state, textBound, styles, baseline, wm, isVertic
     // colorOverride is used to paint the decoration of a text-shadow.
     state.ctx.fillStyle =
         colorOverride !== null && colorOverride !== void 0 ? colorOverride : asString(isTransparent(styles.textDecorationColor) ? styles.color : styles.textDecorationColor);
-    // Resolve line thickness: explicit value, or proportional to the font size
-    // for auto/from-font (16px font => 1px), never below 1px.
-    var thickness = typeof styles.textDecorationThickness === 'number'
-        ? styles.textDecorationThickness
-        : Math.max(1, Math.round(fontSizePx / 16));
+    // Resolve line thickness: explicit value, or the engine's auto/from-font
+    // thickness (proportional to the font size, never below 1px).
+    var autoMetrics = autoUnderlineMetrics(state, fontSizePx);
+    var explicitThickness = typeof styles.textDecorationThickness === 'number' ? styles.textDecorationThickness : null;
+    var thickness = explicitThickness !== null && explicitThickness !== void 0 ? explicitThickness : autoMetrics.thickness;
+    // Firefox draws line-through with the font's strikeout size, which differs
+    // from its underline thickness (fitted on native rendering: fs / 20).
+    var lineThickness = function (line) {
+        return explicitThickness !== null && explicitThickness !== void 0 ? explicitThickness : (line === 3 /* TEXT_DECORATION_LINE.LINE_THROUGH */ && state.isFirefox
+            ? Math.max(1, Math.round(fontSizePx / 20))
+            : autoMetrics.thickness);
+    };
     var underlineOffset = styles.textUnderlineOffset ? styles.textUnderlineOffset - 2 : 0;
     var inset = styles.textDecorationInset;
     // Full extent of the decoration span across all words on this line.
     var lineStart = lineStartMap.get(textBound);
     var lineEnd = lineEndMap.get(textBound);
+    /**
+     * Position of a horizontal line's top edge, `edge` being the coordinate of
+     * the glyphs' "over" side (top of the content area) and `extent` the size of
+     * the content area across the line. Shared by the rotated (sideways /
+     * vertical) cases, which are the horizontal layout turned by ±90°.
+     */
+    var overSidePosition = function (line, edge, extent, thickness) {
+        switch (line) {
+            case 1 /* TEXT_DECORATION_LINE.UNDERLINE */:
+                return ((styles.textUnderlinePosition === 1 /* TEXT_UNDERLINE_POSITION.UNDER */
+                    ? edge + extent
+                    : Math.round(realBaseline(state, edge + baseline) + autoMetrics.offset)) + underlineOffset);
+            case 2 /* TEXT_DECORATION_LINE.OVERLINE */:
+                return overlineY(state, edge, thickness);
+            case 3 /* TEXT_DECORATION_LINE.LINE_THROUGH */:
+            default:
+                return lineThroughY(state, edge, baseline, thickness, fontSizePx);
+        }
+    };
     var drawLine = function (textDecorationLine) {
+        var thickness = lineThickness(textDecorationLine);
         if (isVertical) {
-            var underlineOnLeft = wm === 2 /* WRITING_MODE.VERTICAL_LR */ || wm === 1 /* WRITING_MODE.VERTICAL_RL */;
+            var _a = textBound.bounds, left_1 = _a.left, width_1 = _a.width;
+            // Glyphs are turned -90° in sideways-lr (their top faces left) and +90°
+            // otherwise (top faces right): map the horizontal layout accordingly.
+            // Measured on native rendering, sideways-* follow the rotated
+            // horizontal metrics exactly. vertical-* keep their under/over lines
+            // on the box edges, and Firefox centres their line-through.
+            var rotated = function () {
+                return Math.round(left_1 + width_1 - overSidePosition(textDecorationLine, 0, width_1, thickness) - thickness);
+            };
             var lineX = void 0;
-            switch (textDecorationLine) {
-                case 1 /* TEXT_DECORATION_LINE.UNDERLINE */:
-                    lineX = underlineOnLeft
-                        ? textBound.bounds.left
-                        : textBound.bounds.left + textBound.bounds.width - thickness;
-                    break;
-                case 2 /* TEXT_DECORATION_LINE.OVERLINE */:
-                    lineX = underlineOnLeft
-                        ? textBound.bounds.left + textBound.bounds.width - thickness
-                        : textBound.bounds.left;
-                    break;
-                case 3 /* TEXT_DECORATION_LINE.LINE_THROUGH */:
-                default:
-                    lineX = textBound.bounds.left + textBound.bounds.width / 2 - thickness / 2;
-                    break;
+            if (wm === 4 /* WRITING_MODE.SIDEWAYS_LR */) {
+                lineX = overSidePosition(textDecorationLine, left_1, width_1, thickness);
+            }
+            else if (wm === 3 /* WRITING_MODE.SIDEWAYS_RL */) {
+                lineX = rotated();
+            }
+            else {
+                switch (textDecorationLine) {
+                    case 1 /* TEXT_DECORATION_LINE.UNDERLINE */:
+                        lineX = left_1;
+                        break;
+                    case 2 /* TEXT_DECORATION_LINE.OVERLINE */:
+                        lineX = left_1 + width_1 - thickness;
+                        break;
+                    case 3 /* TEXT_DECORATION_LINE.LINE_THROUGH */:
+                    default:
+                        lineX = state.isFirefox ? left_1 + width_1 / 2 - thickness / 2 : rotated();
+                        break;
+                }
             }
             // Draw the full vertical span in one call, applying insets at both ends.
             var insetY = lineStart + inset.start;
@@ -11731,27 +11878,7 @@ function _renderTextDecorations(state, textBound, styles, baseline, wm, isVertic
             renderDecorationLine(state, styles.textDecorationStyle, lineX, insetY, thickness, insetH, true, textDecorationLine, lineStart);
         }
         else {
-            var baselineY = textBound.bounds.top + baseline;
-            var lineY = void 0;
-            switch (textDecorationLine) {
-                case 1 /* TEXT_DECORATION_LINE.UNDERLINE */:
-                    if (styles.textUnderlinePosition === 1 /* TEXT_UNDERLINE_POSITION.UNDER */) {
-                        lineY = textBound.bounds.top + textBound.bounds.height;
-                    }
-                    else {
-                        lineY = baselineY + 2;
-                    }
-                    lineY += underlineOffset;
-                    break;
-                case 2 /* TEXT_DECORATION_LINE.OVERLINE */:
-                    // Browsers put the overline at the top of the content area.
-                    lineY = Math.round(textBound.bounds.top);
-                    break;
-                case 3 /* TEXT_DECORATION_LINE.LINE_THROUGH */:
-                default:
-                    lineY = lineThroughY(state, textBound.bounds.top, baseline, thickness, fontSizePx);
-                    break;
-            }
+            var lineY = overSidePosition(textDecorationLine, textBound.bounds.top, textBound.bounds.height, thickness);
             // Draw the full horizontal span in one call, applying insets at both ends.
             var insetX = lineStart + inset.start;
             var insetW = Math.max(0, lineEnd - lineStart - inset.start - inset.end);
@@ -13284,7 +13411,7 @@ function renderBackdropFilter(state, paint) {
     offCtx.drawImage(state.canvas, srcX, srcY, srcW, srcH, 0, 0, srcW, srcH);
     // Step 2 — Apply the CSS filter to the captured region.
     var filtered = state.canvasPool.acquire(srcW, srcH);
-    applyCanvasFilters(state.canvasPool, offscreen, filtered, filterList);
+    applyCanvasFilters(state.canvasPool, offscreen, filtered, filterList, scale);
     state.canvasPool.release(offscreen);
     // Step 3 — Paint the filtered region back, clipped to the padding-box shape.
     ctx.save();
@@ -15719,7 +15846,7 @@ var CanvasRenderer = /** @class */ (function (_super) {
                         if (filterString) {
                             filtered = this.state.canvasPool.acquire(offscreen.width, offscreen.height);
                             // Falls back to a software implementation where ctx.filter is a no-op (WebKit).
-                            applyCanvasFilters(this.state.canvasPool, offscreen, filtered, filterString);
+                            applyCanvasFilters(this.state.canvasPool, offscreen, filtered, filterString, this.options.scale);
                         }
                         postFilter = filtered !== null && filtered !== void 0 ? filtered : offscreen;
                         if (!needsMask) return [3 /*break*/, 6];

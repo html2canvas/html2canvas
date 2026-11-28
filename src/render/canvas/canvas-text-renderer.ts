@@ -251,6 +251,45 @@ export function renderTextWithLetterSpacing(
 // ---------------------------------------------------------------------------
 
 /**
+ * Real alphabetic baseline from html2canvas' adjusted one (`bounds.top +
+ * FontMetrics.baseline`), measured against native rendering: 1px above it on
+ * Chromium / WebKit, equal on Firefox.
+ */
+const realBaseline = (state: CanvasRenderState, adjustedBaselineY: number): number =>
+    state.isFirefox ? adjustedBaselineY : adjustedBaselineY - 1;
+
+/**
+ * Default (`auto` / `from-font`) underline of the engine html2canvas runs in:
+ * `thickness` of the line and `offset` of its top below the baseline, in px.
+ * Canvas exposes no underline metrics, so these are fitted on native rendering
+ * (Roboto, DejaVu Serif/Sans, 12–64px, mostly within 1px):
+ *  - Chromium: thickness fs/11, top 0.06em below the baseline (font-independent);
+ *  - WebKit:   thickness ≈ fs/16, top half a thickness below (font-independent);
+ *  - Firefox:  thickness fs/21, top 0.09em below. Firefox uses the font's own
+ *    underline metrics, so this is only an average: fonts with a low underline
+ *    (DejaVu) end up a few px too high.
+ */
+function autoUnderlineMetrics(state: CanvasRenderState, fontSizePx: number): { thickness: number; offset: number } {
+    if (state.isFirefox) {
+        return { thickness: Math.max(1, Math.floor(fontSizePx / 21)), offset: Math.round(fontSizePx * 0.09) };
+    }
+    if (isBlink(state)) {
+        return { thickness: Math.max(1, Math.round(fontSizePx / 11)), offset: Math.round(fontSizePx * 0.06) };
+    }
+    const thickness = Math.max(1, Math.ceil(fontSizePx / 16 - 0.2));
+    return { thickness, offset: Math.max(1, Math.round(thickness / 2)) };
+}
+
+/**
+ * Top of the overline, `top` being the top of the content area. Firefox and
+ * WebKit draw it inside, from that edge; Chromium draws it just outside
+ * (measured on native rendering, horizontal and sideways).
+ */
+function overlineY(state: CanvasRenderState, top: number, thickness: number): number {
+    return Math.round(isBlink(state) ? top - thickness : top);
+}
+
+/**
  * Blink engine (Chrome, Edge, Opera…). `state.isChrome` relies on `window.chrome`,
  * which headless Chromium does not define, so the user agent is checked too.
  */
@@ -281,7 +320,7 @@ function lineThroughY(
     // to the measured baseline (see CanvasRenderer), remove it for the real one.
     const baseline = top + adjustedBaseline - 2;
     if (isBlink(state)) {
-        return Math.round(baseline - 0.3 * fontSizePx - thickness / 2);
+        return Math.round(baseline - 0.3 * fontSizePx - thickness / 2 + 0.5);
     }
     return Math.round(baseline - 0.27 * fontSizePx - thickness / 2) + 1;
 }
@@ -846,12 +885,19 @@ function _renderTextDecorations(
     state.ctx.fillStyle =
         colorOverride ??
         asString(isTransparent(styles.textDecorationColor) ? styles.color : styles.textDecorationColor);
-    // Resolve line thickness: explicit value, or proportional to the font size
-    // for auto/from-font (16px font => 1px), never below 1px.
-    const thickness =
-        typeof styles.textDecorationThickness === 'number'
-            ? styles.textDecorationThickness
-            : Math.max(1, Math.round(fontSizePx / 16));
+    // Resolve line thickness: explicit value, or the engine's auto/from-font
+    // thickness (proportional to the font size, never below 1px).
+    const autoMetrics = autoUnderlineMetrics(state, fontSizePx);
+    const explicitThickness =
+        typeof styles.textDecorationThickness === 'number' ? styles.textDecorationThickness : null;
+    const thickness = explicitThickness ?? autoMetrics.thickness;
+    // Firefox draws line-through with the font's strikeout size, which differs
+    // from its underline thickness (fitted on native rendering: fs / 20).
+    const lineThickness = (line: TEXT_DECORATION_LINE): number =>
+        explicitThickness ??
+        (line === TEXT_DECORATION_LINE.LINE_THROUGH && state.isFirefox
+            ? Math.max(1, Math.round(fontSizePx / 20))
+            : autoMetrics.thickness);
     const underlineOffset = styles.textUnderlineOffset ? styles.textUnderlineOffset - 2 : 0;
     const inset = styles.textDecorationInset;
 
@@ -859,25 +905,57 @@ function _renderTextDecorations(
     const lineStart = lineStartMap.get(textBound)!;
     const lineEnd = lineEndMap.get(textBound)!;
 
+    /**
+     * Position of a horizontal line's top edge, `edge` being the coordinate of
+     * the glyphs' "over" side (top of the content area) and `extent` the size of
+     * the content area across the line. Shared by the rotated (sideways /
+     * vertical) cases, which are the horizontal layout turned by ±90°.
+     */
+    const overSidePosition = (line: TEXT_DECORATION_LINE, edge: number, extent: number, thickness: number): number => {
+        switch (line) {
+            case TEXT_DECORATION_LINE.UNDERLINE:
+                return (
+                    (styles.textUnderlinePosition === TEXT_UNDERLINE_POSITION.UNDER
+                        ? edge + extent
+                        : Math.round(realBaseline(state, edge + baseline) + autoMetrics.offset)) + underlineOffset
+                );
+            case TEXT_DECORATION_LINE.OVERLINE:
+                return overlineY(state, edge, thickness);
+            case TEXT_DECORATION_LINE.LINE_THROUGH:
+            default:
+                return lineThroughY(state, edge, baseline, thickness, fontSizePx);
+        }
+    };
+
     const drawLine = (textDecorationLine: TEXT_DECORATION_LINE): void => {
+        const thickness = lineThickness(textDecorationLine);
         if (isVertical) {
-            const underlineOnLeft = wm === WRITING_MODE.VERTICAL_LR || wm === WRITING_MODE.VERTICAL_RL;
+            const { left, width } = textBound.bounds;
+            // Glyphs are turned -90° in sideways-lr (their top faces left) and +90°
+            // otherwise (top faces right): map the horizontal layout accordingly.
+            // Measured on native rendering, sideways-* follow the rotated
+            // horizontal metrics exactly. vertical-* keep their under/over lines
+            // on the box edges, and Firefox centres their line-through.
+            const rotated = (): number =>
+                Math.round(left + width - overSidePosition(textDecorationLine, 0, width, thickness) - thickness);
             let lineX: number;
-            switch (textDecorationLine) {
-                case TEXT_DECORATION_LINE.UNDERLINE:
-                    lineX = underlineOnLeft
-                        ? textBound.bounds.left
-                        : textBound.bounds.left + textBound.bounds.width - thickness;
-                    break;
-                case TEXT_DECORATION_LINE.OVERLINE:
-                    lineX = underlineOnLeft
-                        ? textBound.bounds.left + textBound.bounds.width - thickness
-                        : textBound.bounds.left;
-                    break;
-                case TEXT_DECORATION_LINE.LINE_THROUGH:
-                default:
-                    lineX = textBound.bounds.left + textBound.bounds.width / 2 - thickness / 2;
-                    break;
+            if (wm === WRITING_MODE.SIDEWAYS_LR) {
+                lineX = overSidePosition(textDecorationLine, left, width, thickness);
+            } else if (wm === WRITING_MODE.SIDEWAYS_RL) {
+                lineX = rotated();
+            } else {
+                switch (textDecorationLine) {
+                    case TEXT_DECORATION_LINE.UNDERLINE:
+                        lineX = left;
+                        break;
+                    case TEXT_DECORATION_LINE.OVERLINE:
+                        lineX = left + width - thickness;
+                        break;
+                    case TEXT_DECORATION_LINE.LINE_THROUGH:
+                    default:
+                        lineX = state.isFirefox ? left + width / 2 - thickness / 2 : rotated();
+                        break;
+                }
             }
             // Draw the full vertical span in one call, applying insets at both ends.
             const insetY = lineStart + inset.start;
@@ -895,26 +973,12 @@ function _renderTextDecorations(
                 fontSizePx,
             );
         } else {
-            const baselineY = textBound.bounds.top + baseline;
-            let lineY: number;
-            switch (textDecorationLine) {
-                case TEXT_DECORATION_LINE.UNDERLINE:
-                    if (styles.textUnderlinePosition === TEXT_UNDERLINE_POSITION.UNDER) {
-                        lineY = textBound.bounds.top + textBound.bounds.height;
-                    } else {
-                        lineY = baselineY + 2;
-                    }
-                    lineY += underlineOffset;
-                    break;
-                case TEXT_DECORATION_LINE.OVERLINE:
-                    // Browsers put the overline at the top of the content area.
-                    lineY = Math.round(textBound.bounds.top);
-                    break;
-                case TEXT_DECORATION_LINE.LINE_THROUGH:
-                default:
-                    lineY = lineThroughY(state, textBound.bounds.top, baseline, thickness, fontSizePx);
-                    break;
-            }
+            const lineY = overSidePosition(
+                textDecorationLine,
+                textBound.bounds.top,
+                textBound.bounds.height,
+                thickness,
+            );
             // Draw the full horizontal span in one call, applying insets at both ends.
             const insetX = lineStart + inset.start;
             const insetW = Math.max(0, lineEnd - lineStart - inset.start - inset.end);

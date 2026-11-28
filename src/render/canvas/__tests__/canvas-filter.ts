@@ -3,8 +3,10 @@ import {
     applyColorOps,
     boxesForGauss,
     colorOpFor,
+    scaleFilterList,
     setCanvasFilterSupport,
     supportsCanvasFilter,
+    transformScale,
 } from '../canvas-filter';
 
 const px = (r: number, g: number, b: number, a = 255): Uint8ClampedArray => new Uint8ClampedArray([r, g, b, a]);
@@ -95,5 +97,42 @@ describe('canvas-filter', () => {
             const doc = { createElement: () => ({ getContext: () => ctx }) } as unknown as Document;
             expect(supportsCanvasFilter(doc)).toBe(false);
         });
+    });
+});
+
+describe('blur lengths follow the device scale', () => {
+    const length = (n: number) => ({ type: 15, number: n, flags: 0, unit: 'px' }) as never;
+
+    it('scaleFilterList scales blur and drop-shadow lengths only', () => {
+        const filters = [
+            { type: FilterType.BLUR, radius: length(4) },
+            { type: FilterType.DROP_SHADOW, color: 0xff, offsetX: length(2), offsetY: length(-3), blur: length(5) },
+            { type: FilterType.BRIGHTNESS, amount: 1.5 },
+        ] as never;
+        const [blur, ds, brightness] = scaleFilterList(filters, 2) as unknown as [
+            { radius: { number: number } },
+            { offsetX: { number: number }; offsetY: { number: number }; blur: { number: number } },
+            { amount: number },
+        ];
+        expect(blur.radius.number).toBe(8);
+        expect([ds.offsetX.number, ds.offsetY.number, ds.blur.number]).toEqual([4, -6, 10]);
+        expect(brightness.amount).toBe(1.5);
+        // The source list is not mutated.
+        expect((filters as unknown as [{ radius: { number: number } }])[0].radius.number).toBe(4);
+    });
+
+    it('scaleFilterList returns the same list at scale 1', () => {
+        const filters = [{ type: FilterType.BLUR, radius: length(4) }] as never;
+        expect(scaleFilterList(filters, 1)).toBe(filters);
+    });
+
+    it('transformScale reads the uniform scale of the context transform', () => {
+        const ctx = (a: number, b: number, c: number, d: number) =>
+            ({ getTransform: () => ({ a, b, c, d, e: 0, f: 0 }) }) as unknown as CanvasRenderingContext2D;
+        expect(transformScale(ctx(2, 0, 0, 2))).toBe(2);
+        // 90° rotation at scale 3
+        expect(transformScale(ctx(0, 3, -3, 0))).toBeCloseTo(3);
+        // No getTransform (mock contexts): neutral
+        expect(transformScale({} as CanvasRenderingContext2D)).toBe(1);
     });
 });

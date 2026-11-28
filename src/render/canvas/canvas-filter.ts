@@ -73,6 +73,21 @@ const offCanvasShift = (ctx: CanvasRenderingContext2D): number => {
     return 4 * Math.max(width, height) + 1000;
 };
 
+/**
+ * Uniform scale of the context transform (device px per user-space px).
+ * `ctx.filter` and `shadowBlur` lengths are in device pixels and ignore the
+ * transform, so user-space blur radii must be multiplied by this factor
+ * (covers `options.scale` and CSS transforms such as `scale()`).
+ */
+export const transformScale = (ctx: CanvasRenderingContext2D): number => {
+    if (typeof ctx.getTransform !== 'function') {
+        return 1;
+    }
+    const m = ctx.getTransform();
+    const s = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c));
+    return isFinite(s) && s > 0 ? s : 1;
+};
+
 /** Same colour, fully opaque (the shadow takes its alpha from the source). */
 const opaque = (color: PackedColor): string => asString(((color & 0xffffff00) | 0xff) >>> 0);
 
@@ -104,13 +119,14 @@ function paintShadowOnly(
 }
 
 /**
- * Draws an image blurred by `sigma` device pixels. The image is expected to be
- * painted in a single colour (`color`), as for text-shadow layers.
+ * Draws an image blurred by `blur` user-space pixels (standard deviation).
+ * The image is expected to be painted in a single colour (`color`), as for
+ * text-shadow layers.
  */
 export function drawImageBlurred(
     ctx: CanvasRenderingContext2D,
     image: CanvasImageSource,
-    sigma: number,
+    blur: number,
     color: PackedColor,
     sx: number,
     sy: number,
@@ -121,6 +137,7 @@ export function drawImageBlurred(
     dw: number,
     dh: number,
 ): void {
+    const sigma = blur * transformScale(ctx);
     if (sigma <= 0) {
         ctx.drawImage(image, sx, sy, sw, sh, dx, dy, dw, dh);
         return;
@@ -137,16 +154,18 @@ export function drawImageBlurred(
 }
 
 /**
- * Fills the path produced by `buildPath` with `color`, blurred by `sigma`
- * device pixels. `buildPath(deviceShift)` must begin a new path; any part built
- * in device space (identity transform) must be offset by `deviceShift`.
+ * Fills the path produced by `buildPath` with `color`, blurred by `blur`
+ * user-space pixels (standard deviation). `buildPath(deviceShift)` must begin a
+ * new path; any part built in device space (identity transform) must be offset
+ * by `deviceShift`.
  */
 export function fillBlurred(
     ctx: CanvasRenderingContext2D,
-    sigma: number,
+    blur: number,
     color: PackedColor,
     buildPath: (deviceShift: number) => void,
 ): void {
+    const sigma = blur * transformScale(ctx);
     if (sigma <= 0 || supportsCanvasFilter(ctx.canvas.ownerDocument ?? document)) {
         ctx.save();
         if (sigma > 0) {
@@ -169,16 +188,52 @@ export function fillBlurred(
 // Full filter list (filter / backdrop-filter)
 // ---------------------------------------------------------------------------
 
+/** Copy of a length with its value multiplied by `scale`. */
+const scaleLength = <T extends { number: number }>(length: T, scale: number): T => ({
+    ...length,
+    number: length.number * scale,
+});
+
+/**
+ * Converts the CSS-px lengths of a filter list (blur radius, drop-shadow
+ * offsets and blur) to device pixels. Colour functions are unit-less.
+ */
+export function scaleFilterList(filters: CSSFilterList, scale: number): CSSFilterList {
+    if (scale === 1) {
+        return filters;
+    }
+    return filters.map(f => {
+        if (f.type === FilterType.BLUR) {
+            return { ...f, radius: scaleLength((f as BlurFilter).radius, scale) };
+        }
+        if (f.type === FilterType.DROP_SHADOW) {
+            const ds = f as DropShadowFilter;
+            return {
+                ...ds,
+                offsetX: scaleLength(ds.offsetX, scale),
+                offsetY: scaleLength(ds.offsetY, scale),
+                blur: scaleLength(ds.blur, scale),
+            };
+        }
+        return f;
+    });
+}
+
 /**
  * Draws `source` into `target` (same size, identity transform) through the
  * filter list. Uses `ctx.filter` when supported, the fallback otherwise.
+ *
+ * `source` / `target` are in device pixels while filter lengths are in CSS
+ * pixels: `scale` (device px per CSS px, i.e. `options.scale`) converts them.
  */
 export function applyCanvasFilters(
     pool: CanvasPool,
     source: HTMLCanvasElement,
     target: HTMLCanvasElement,
-    filters: CSSFilterList,
+    cssFilters: CSSFilterList,
+    scale = 1,
 ): void {
+    const filters = scaleFilterList(cssFilters, scale);
     const targetCtx = target.getContext('2d') as CanvasRenderingContext2D;
     if (supportsCanvasFilter(target.ownerDocument ?? document)) {
         targetCtx.filter = filterListToString(filters);
