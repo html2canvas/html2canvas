@@ -14335,6 +14335,44 @@
     };
 
     var LIST_OWNERS = ['OL', 'UL', 'MENU'];
+    /**
+     * text-decoration is not inherited, but it is propagated visually to in-flow
+     * descendants: `<span style="text-decoration: line-through"><b>text</b></span>`
+     * strikes the text although the computed style of <b> says `none`.
+     * Walk up the ancestors and apply the nearest decoration to the parent container.
+     * Propagation stops at atomic inlines, floats and absolutely positioned boxes.
+     */
+    var inheritAncestorTextDecoration = function (context, textNode, parent) {
+        var _a;
+        if (parent.styles.textDecorationLine.length) {
+            return;
+        }
+        var view = (_a = textNode.ownerDocument) === null || _a === void 0 ? void 0 : _a.defaultView;
+        if (!view) {
+            return;
+        }
+        for (var el = textNode.parentElement; el; el = el.parentElement) {
+            var cs = view.getComputedStyle(el);
+            var raw = cs.textDecorationLine || cs.textDecoration || '';
+            if (raw && raw !== 'none' && !raw.startsWith('none')) {
+                var decl = new CSSParsedDeclaration(context, cs);
+                if (decl.textDecorationLine.length) {
+                    parent.styles.textDecorationLine = decl.textDecorationLine;
+                    parent.styles.textDecorationStyle = decl.textDecorationStyle;
+                    parent.styles.textDecorationColor = decl.textDecorationColor;
+                    parent.styles.textDecorationThickness = decl.textDecorationThickness;
+                    return;
+                }
+            }
+            // Decorations do not propagate through these boxes.
+            if (cs.display.startsWith('inline-') ||
+                (cs.cssFloat && cs.cssFloat !== 'none') ||
+                cs.position === 'absolute' ||
+                cs.position === 'fixed') {
+                return;
+            }
+        }
+    };
     var parseNodeTree = function (context, node, parent, root) {
         var _a, _b, _c, _d;
         // A <select> renders its own content (dropdown value or list-box rows) via
@@ -14367,6 +14405,7 @@
                     }
                     pNode = pNode.parentElement;
                 }
+                inheritAncestorTextDecoration(context, childNode, parent);
                 var line = parent.styles.textDecorationLine;
                 if (hasUnderline && line) {
                     for (var j = 0; j < line.length; j++) {
@@ -18845,17 +18884,21 @@
         // grapheme order so a single fillText reproduces it. bidi-override with LTR
         // keeps logical order, so no reversal is needed there.
         var reverse = isBidiOverride(styles) && styles.direction === 1 /* DIRECTION.RTL */ && !isVertical;
-        if (textShadows.length && textBound.text.trim().length) {
-            _renderTextShadows(state, textBound, styles, baseline, wm, textShadows);
+        var decorate = function (colorOverride) {
+            return _renderTextDecorations(state, textBound, styles, baseline, wm, isVertical, fontSizePx, lineStartMap, lineEndMap, isFirstInLine, colorOverride);
+        };
+        var hasDecoration = styles.textDecorationLine.length > 0;
+        if (textShadows.length && (textBound.text.trim().length || hasDecoration)) {
+            _renderTextShadows(state, textBound, styles, baseline, wm, textShadows, hasDecoration ? decorate : undefined);
         }
         else if (!isTransparent(styles.color)) {
             renderTextWithLetterSpacing(state, textBound, styles.letterSpacing, baseline, wm, false, reverse);
         }
-        if (styles.textDecorationLine.length) {
-            _renderTextDecorations(state, textBound, styles, baseline, wm, isVertical, fontSizePx, lineStartMap, lineEndMap, isFirstInLine);
+        if (hasDecoration) {
+            decorate();
         }
     }
-    function _renderTextShadows(state, textBound, styles, baseline, wm, textShadows) {
+    function _renderTextShadows(state, textBound, styles, baseline, wm, textShadows, decorate) {
         var w = state.canvas.width;
         var h = state.canvas.height;
         var scale = state.options.scale;
@@ -18878,7 +18921,11 @@
             shadowCtx.fillStyle = asString(textShadow.color);
             var mainCtx = state.ctx;
             state.ctx = shadowCtx;
-            renderTextWithLetterSpacing(state, textBound, styles.letterSpacing, baseline, wm);
+            if (textBound.text.trim().length) {
+                renderTextWithLetterSpacing(state, textBound, styles.letterSpacing, baseline, wm);
+            }
+            // Decoration lines get the same shadow, painted on the same offscreen canvas.
+            decorate === null || decorate === void 0 ? void 0 : decorate(asString(textShadow.color));
             state.ctx = mainCtx;
             if (textShadow.blur.number > 0) {
                 state.ctx.save();
@@ -18894,22 +18941,28 @@
         });
         // Draw the real text on top of all shadows.
         // Skipped for transparent text — shadows are the only visual.
-        if (!isTransparent(styles.color)) {
+        if (!isTransparent(styles.color) && textBound.text.trim().length) {
             state.ctx.save();
             state.ctx.fillStyle = asString(styles.color);
             renderTextWithLetterSpacing(state, textBound, styles.letterSpacing, baseline, wm);
             state.ctx.restore();
         }
     }
-    function _renderTextDecorations(state, textBound, styles, baseline, wm, isVertical, fontSizePx, lineStartMap, lineEndMap, isFirstInLine) {
+    function _renderTextDecorations(state, textBound, styles, baseline, wm, isVertical, fontSizePx, lineStartMap, lineEndMap, isFirstInLine, colorOverride) {
         // Decoration is drawn once per visual line, using the full span from
         // lineStart to lineEnd.  Skip all non-first segments — nothing to draw.
         if (!isFirstInLine.has(textBound)) {
             return;
         }
-        state.ctx.fillStyle = asString(isTransparent(styles.textDecorationColor) ? styles.color : styles.textDecorationColor);
-        // Resolve line thickness: explicit value or 1px fallback for auto/from-font.
-        var thickness = typeof styles.textDecorationThickness === 'number' ? styles.textDecorationThickness : 1;
+        // Same color as the text (alpha included) when text-decoration-color is not set.
+        // colorOverride is used to paint the decoration of a text-shadow.
+        state.ctx.fillStyle =
+            colorOverride !== null && colorOverride !== void 0 ? colorOverride : asString(isTransparent(styles.textDecorationColor) ? styles.color : styles.textDecorationColor);
+        // Resolve line thickness: explicit value, or proportional to the font size
+        // for auto/from-font (16px font => 1px), never below 1px.
+        var thickness = typeof styles.textDecorationThickness === 'number'
+            ? styles.textDecorationThickness
+            : Math.max(1, Math.round(fontSizePx / 16));
         var underlineOffset = styles.textUnderlineOffset ? styles.textUnderlineOffset - 2 : 0;
         var inset = styles.textDecorationInset;
         // Full extent of the decoration span across all words on this line.

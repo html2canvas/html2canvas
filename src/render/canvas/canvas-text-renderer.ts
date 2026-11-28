@@ -670,13 +670,7 @@ function _renderTextFill(
     // keeps logical order, so no reversal is needed there.
     const reverse = isBidiOverride(styles) && styles.direction === DIRECTION.RTL && !isVertical;
 
-    if (textShadows.length && textBound.text.trim().length) {
-        _renderTextShadows(state, textBound, styles, baseline, wm, textShadows);
-    } else if (!isTransparent(styles.color)) {
-        renderTextWithLetterSpacing(state, textBound, styles.letterSpacing, baseline, wm, false, reverse);
-    }
-
-    if (styles.textDecorationLine.length) {
+    const decorate = (colorOverride?: string) =>
         _renderTextDecorations(
             state,
             textBound,
@@ -688,7 +682,26 @@ function _renderTextFill(
             lineStartMap,
             lineEndMap,
             isFirstInLine,
+            colorOverride,
         );
+    const hasDecoration = styles.textDecorationLine.length > 0;
+
+    if (textShadows.length && (textBound.text.trim().length || hasDecoration)) {
+        _renderTextShadows(
+            state,
+            textBound,
+            styles,
+            baseline,
+            wm,
+            textShadows,
+            hasDecoration ? decorate : undefined,
+        );
+    } else if (!isTransparent(styles.color)) {
+        renderTextWithLetterSpacing(state, textBound, styles.letterSpacing, baseline, wm, false, reverse);
+    }
+
+    if (hasDecoration) {
+        decorate();
     }
 }
 
@@ -699,6 +712,7 @@ function _renderTextShadows(
     baseline: number,
     wm: WRITING_MODE,
     textShadows: TextShadow,
+    decorate?: (colorOverride?: string) => void,
 ): void {
     const w = state.canvas.width;
     const h = state.canvas.height;
@@ -724,7 +738,11 @@ function _renderTextShadows(
 
             const mainCtx = state.ctx;
             state.ctx = shadowCtx;
-            renderTextWithLetterSpacing(state, textBound, styles.letterSpacing, baseline, wm);
+            if (textBound.text.trim().length) {
+                renderTextWithLetterSpacing(state, textBound, styles.letterSpacing, baseline, wm);
+            }
+            // Decoration lines get the same shadow, painted on the same offscreen canvas.
+            decorate?.(asString(textShadow.color));
             state.ctx = mainCtx;
 
             if (textShadow.blur.number > 0) {
@@ -743,7 +761,7 @@ function _renderTextShadows(
 
     // Draw the real text on top of all shadows.
     // Skipped for transparent text — shadows are the only visual.
-    if (!isTransparent(styles.color)) {
+    if (!isTransparent(styles.color) && textBound.text.trim().length) {
         state.ctx.save();
         state.ctx.fillStyle = asString(styles.color);
         renderTextWithLetterSpacing(state, textBound, styles.letterSpacing, baseline, wm);
@@ -762,6 +780,7 @@ function _renderTextDecorations(
     lineStartMap: Map<TextBounds, number>,
     lineEndMap: Map<TextBounds, number>,
     isFirstInLine: Set<TextBounds>,
+    colorOverride?: string,
 ): void {
     // Decoration is drawn once per visual line, using the full span from
     // lineStart to lineEnd.  Skip all non-first segments — nothing to draw.
@@ -769,11 +788,17 @@ function _renderTextDecorations(
         return;
     }
 
-    state.ctx.fillStyle = asString(
-        isTransparent(styles.textDecorationColor) ? styles.color : styles.textDecorationColor,
-    );
-    // Resolve line thickness: explicit value or 1px fallback for auto/from-font.
-    const thickness = typeof styles.textDecorationThickness === 'number' ? styles.textDecorationThickness : 1;
+    // Same color as the text (alpha included) when text-decoration-color is not set.
+    // colorOverride is used to paint the decoration of a text-shadow.
+    state.ctx.fillStyle =
+        colorOverride ??
+        asString(isTransparent(styles.textDecorationColor) ? styles.color : styles.textDecorationColor);
+    // Resolve line thickness: explicit value, or proportional to the font size
+    // for auto/from-font (16px font => 1px), never below 1px.
+    const thickness =
+        typeof styles.textDecorationThickness === 'number'
+            ? styles.textDecorationThickness
+            : Math.max(1, Math.round(fontSizePx / 16));
     const underlineOffset = styles.textUnderlineOffset ? styles.textUnderlineOffset - 2 : 0;
     const inset = styles.textDecorationInset;
 
