@@ -1,0 +1,57 @@
+<!doctype html>
+<html>
+  <head>
+    <title>text-decoration-skip-ink tests</title>
+    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+    <script type="text/javascript" src="../../test.js"></script>
+    <style>
+      body {
+        font-family: Roboto, sans-serif;
+        font-size: 28px;
+        line-height: 1.8;
+      }
+      .underline {
+        text-decoration: underline;
+      }
+      .auto {
+        text-decoration-skip-ink: auto;
+      }
+      .none {
+        text-decoration-skip-ink: none;
+      }
+      .all {
+        text-decoration-skip-ink: all;
+      }
+      .thick {
+        text-decoration-thickness: 4px;
+      }
+      .wavy {
+        text-decoration-style: wavy;
+        text-decoration-color: blue;
+      }
+      .double {
+        text-decoration-style: double;
+      }
+      .overline {
+        text-decoration: overline;
+      }
+      .both {
+        text-decoration: underline line-through;
+      }
+      .shadow {
+        text-shadow: 3px 3px 0 rgba(255, 0, 0, 0.6);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="underline auto">auto: gypsy jumping quickly</div>
+    <div class="underline none">none: gypsy jumping quickly</div>
+    <div class="underline all">all: gypsy jumping quickly</div>
+    <div class="underline auto thick">thick: gypsy jumping quickly</div>
+    <div class="underline auto wavy">wavy: gypsy jumping quickly</div>
+    <div class="underline auto double">double: gypsy jumping quickly</div>
+    <div class="overline auto">Overline: ÉÀÔ Ĥĵ fjord</div>
+    <div class="both auto">Line-through not skipped: gypsy</div>
+    <div class="underline auto shadow">shadow: gypsy jumping</div>
+  </body>
+</html>

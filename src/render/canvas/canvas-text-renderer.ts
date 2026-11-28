@@ -7,6 +7,7 @@ import { DISPLAY } from '../../css/property-descriptors/display';
 import { PAINT_ORDER_LAYER } from '../../css/property-descriptors/paint-order';
 import { RUBY_ALIGN } from '../../css/property-descriptors/ruby-align';
 import { TEXT_DECORATION_LINE } from '../../css/property-descriptors/text-decoration-line';
+import { TEXT_DECORATION_SKIP_INK } from '../../css/property-descriptors/text-decoration-skip-ink';
 import { TEXT_DECORATION_STYLE } from '../../css/property-descriptors/text-decoration-style';
 import { TEXT_EMPHASIS_POSITION } from '../../css/property-descriptors/text-emphasis-position';
 import { TextShadow } from '../../css/property-descriptors/text-shadow';
@@ -18,6 +19,7 @@ import { asString, isTransparent } from '../../css/types/color';
 import { getNumber } from '../../css/types/length-percentage';
 import { TextContainer } from '../../dom/text-container';
 import { getBackgroundValueForIndex } from '../background';
+import { drawImageBlurred } from './canvas-filter';
 import { CanvasRenderState } from './canvas-render-state';
 
 // ---------------------------------------------------------------------------
@@ -249,6 +251,42 @@ export function renderTextWithLetterSpacing(
 // ---------------------------------------------------------------------------
 
 /**
+ * Blink engine (Chrome, Edge, Opera…). `state.isChrome` relies on `window.chrome`,
+ * which headless Chromium does not define, so the user agent is checked too.
+ */
+const isBlink = (state: CanvasRenderState): boolean =>
+    state.isChrome || (typeof navigator !== 'undefined' && /Chrome\//.test(navigator.userAgent));
+
+/**
+ * Top of a horizontal line-through, matching the engine html2canvas runs in.
+ * Canvas exposes no strikeout metrics and each engine places the line
+ * differently. Fitted on native rendering (Roboto, DejaVu Serif/Sans, 12–64px,
+ * mostly within 1px):
+ *  - Chromium: line centred 0.3em above the baseline;
+ *  - Firefox:  line top 0.25em above the baseline;
+ *  - WebKit:   line centred 0.27em above the baseline (+1px rounding offset).
+ */
+function lineThroughY(
+    state: CanvasRenderState,
+    top: number,
+    adjustedBaseline: number,
+    thickness: number,
+    fontSizePx: number,
+): number {
+    if (state.isFirefox) {
+        // Firefox glyphs are drawn at top + adjusted baseline (see renderTextWithLetterSpacing).
+        return Math.round(top + adjustedBaseline - 0.25 * fontSizePx);
+    }
+    // Chromium / WebKit glyphs are drawn from the box bottom; FontMetrics adds 2px
+    // to the measured baseline (see CanvasRenderer), remove it for the real one.
+    const baseline = top + adjustedBaseline - 2;
+    if (isBlink(state)) {
+        return Math.round(baseline - 0.3 * fontSizePx - thickness / 2);
+    }
+    return Math.round(baseline - 0.27 * fontSizePx - thickness / 2) + 1;
+}
+
+/**
  * Draws a single text-decoration line segment using the given style.
  * For horizontal text:  x, y = top-left corner, w = length along text, h = line thickness.
  * For vertical text:    x, y = top-left corner, w = line thickness,   h = length along text.
@@ -474,13 +512,23 @@ export async function renderTextNode(
     const lineStartMap = new Map<TextBounds, number>();
     const lineEndMap = new Map<TextBounds, number>();
     const isFirstInLine = new Set<TextBounds>();
+    //   lineSegmentsMap – all segments of the line, keyed by its first segment
+    //                     (used by text-decoration-skip-ink to cut around glyphs)
+    const lineSegmentsMap = new Map<TextBounds, TextBounds[]>();
     if (styles.textDecorationLine.length) {
         // Group bounds by line key, tracking min start / max end and the
         // corresponding first/last segment on that line.
         const lineMin = new Map<number, { val: number; tb: TextBounds }>();
         const lineMax = new Map<number, { val: number; tb: TextBounds }>();
+        const lineSegments = new Map<number, TextBounds[]>();
         for (const tb of renderTextBounds) {
             const lineKey = isVertical ? Math.round(tb.bounds.left) : Math.round(tb.bounds.top);
+            const segments = lineSegments.get(lineKey);
+            if (segments) {
+                segments.push(tb);
+            } else {
+                lineSegments.set(lineKey, [tb]);
+            }
             const start = isVertical ? tb.bounds.top : tb.bounds.left;
             const end = isVertical ? tb.bounds.top + tb.bounds.height : tb.bounds.left + tb.bounds.width;
             const minEntry = lineMin.get(lineKey);
@@ -500,6 +548,7 @@ export async function renderTextNode(
         // Attach lineEnd to each line's first TextBounds.
         lineMin.forEach(({ tb: firstTb }, lineKey) => {
             lineEndMap.set(firstTb, lineMax.get(lineKey)!.val);
+            lineSegmentsMap.set(firstTb, lineSegments.get(lineKey)!);
         });
     }
 
@@ -552,6 +601,7 @@ export async function renderTextNode(
                         lineStartMap,
                         lineEndMap,
                         isFirstInLine,
+                        lineSegmentsMap,
                     );
                     // text-emphasis marks (CJK emphasis dots/shapes above or below glyphs)
                     if (activeStyles.textEmphasisStyle && textBound.text.trim().length) {
@@ -663,6 +713,7 @@ function _renderTextFill(
     lineStartMap: Map<TextBounds, number>,
     lineEndMap: Map<TextBounds, number>,
     isFirstInLine: Set<TextBounds>,
+    lineSegmentsMap: Map<TextBounds, TextBounds[]>,
 ): void {
     const textShadows: TextShadow = styles.textShadow;
     // <bdo dir="rtl"> (bidi-override + RTL) lays glyphs right-to-left; reverse the
@@ -682,20 +733,14 @@ function _renderTextFill(
             lineStartMap,
             lineEndMap,
             isFirstInLine,
+            lineSegmentsMap,
+            reverse,
             colorOverride,
         );
     const hasDecoration = styles.textDecorationLine.length > 0;
 
     if (textShadows.length && (textBound.text.trim().length || hasDecoration)) {
-        _renderTextShadows(
-            state,
-            textBound,
-            styles,
-            baseline,
-            wm,
-            textShadows,
-            hasDecoration ? decorate : undefined,
-        );
+        _renderTextShadows(state, textBound, styles, baseline, wm, textShadows, hasDecoration ? decorate : undefined);
     } else if (!isTransparent(styles.color)) {
         renderTextWithLetterSpacing(state, textBound, styles.letterSpacing, baseline, wm, false, reverse);
     }
@@ -745,15 +790,21 @@ function _renderTextShadows(
             decorate?.(asString(textShadow.color));
             state.ctx = mainCtx;
 
-            if (textShadow.blur.number > 0) {
-                state.ctx.save();
-                // Apply blur via ctx.filter on the main canvas drawImage call.
-                state.ctx.filter = `blur(${textShadow.blur.number / 2}px)`;
-            }
-            state.ctx.drawImage(shadowCanvas, 0, 0, w, h, ox, oy, w / scale, h / scale);
-            if (textShadow.blur.number > 0) {
-                state.ctx.restore();
-            }
+            // Blur on the blit (ctx.filter, or canvas shadows where it is a no-op).
+            drawImageBlurred(
+                state.ctx,
+                shadowCanvas,
+                textShadow.blur.number / 2,
+                textShadow.color,
+                0,
+                0,
+                w,
+                h,
+                ox,
+                oy,
+                w / scale,
+                h / scale,
+            );
 
             // Return the shadow canvas to the pool for reuse.
             state.canvasPool.release(shadowCanvas);
@@ -780,6 +831,8 @@ function _renderTextDecorations(
     lineStartMap: Map<TextBounds, number>,
     lineEndMap: Map<TextBounds, number>,
     isFirstInLine: Set<TextBounds>,
+    lineSegmentsMap: Map<TextBounds, TextBounds[]>,
+    reverse: boolean,
     colorOverride?: string,
 ): void {
     // Decoration is drawn once per visual line, using the full span from
@@ -806,7 +859,7 @@ function _renderTextDecorations(
     const lineStart = lineStartMap.get(textBound)!;
     const lineEnd = lineEndMap.get(textBound)!;
 
-    styles.textDecorationLine.forEach(textDecorationLine => {
+    const drawLine = (textDecorationLine: TEXT_DECORATION_LINE): void => {
         if (isVertical) {
             const underlineOnLeft = wm === WRITING_MODE.VERTICAL_LR || wm === WRITING_MODE.VERTICAL_RL;
             let lineX: number;
@@ -854,11 +907,12 @@ function _renderTextDecorations(
                     lineY += underlineOffset;
                     break;
                 case TEXT_DECORATION_LINE.OVERLINE:
-                    lineY = Math.round(textBound.bounds.top + (textBound.bounds.height - baseline) * 0.1);
+                    // Browsers put the overline at the top of the content area.
+                    lineY = Math.round(textBound.bounds.top);
                     break;
                 case TEXT_DECORATION_LINE.LINE_THROUGH:
                 default:
-                    lineY = Math.round(baselineY - baseline * 0.4) + 2;
+                    lineY = lineThroughY(state, textBound.bounds.top, baseline, thickness, fontSizePx);
                     break;
             }
             // Draw the full horizontal span in one call, applying insets at both ends.
@@ -877,7 +931,226 @@ function _renderTextDecorations(
                 fontSizePx,
             );
         }
-    });
+    };
+
+    // text-decoration-skip-ink: auto/all interrupt underlines and overlines where
+    // they cross glyph ink. Line-through is never skipped (CSS Text Decoration 4).
+    const segments = lineSegmentsMap.get(textBound) ?? [textBound];
+    const skipInk =
+        styles.textDecorationSkipInk !== TEXT_DECORATION_SKIP_INK.NONE &&
+        segments.some(segment => segment.text.trim().length > 0);
+    const inkLines: TEXT_DECORATION_LINE[] = skipInk
+        ? styles.textDecorationLine.filter(
+              line => line === TEXT_DECORATION_LINE.UNDERLINE || line === TEXT_DECORATION_LINE.OVERLINE,
+          )
+        : [];
+
+    styles.textDecorationLine.filter(line => inkLines.indexOf(line) === -1).forEach(drawLine);
+
+    if (inkLines.length) {
+        // Room around the text box for lines drawn outside of it (under position,
+        // underline-offset, wavy amplitude, double second line).
+        const pad = Math.ceil(thickness * 4 + Math.abs(underlineOffset) + Math.max(3, thickness * 1.5) * 2 + 2);
+        // Gap left on each side of a glyph crossing the line.
+        // Tuned on Chromium: ~3px for a 2px underline.
+        const gap = Math.min(13, thickness + 1);
+        _renderSkipInk(
+            state,
+            segments,
+            styles.letterSpacing,
+            baseline,
+            wm,
+            isVertical,
+            reverse,
+            pad,
+            gap,
+            inkLines,
+            drawLine,
+        );
+    }
+}
+
+/**
+ * Paints decoration lines with `text-decoration-skip-ink` applied.
+ *
+ * Mirrors Chromium: for each line, find the intervals along the line where the
+ * glyph ink crosses the line's band (its full cross extent — both strokes of
+ * `double`, the whole amplitude of `wavy`), widen them by `gap`, and clear the
+ * whole band over those intervals. The cut is straight across the line, not
+ * shaped like the glyph.
+ *
+ *  - `band` — one line at a time in opaque black, to measure its cross extent.
+ *  - `ink`  — the text glyphs, read once.
+ *
+ * The line itself is then drawn straight onto the target context, clipped to
+ * the line area minus the cut intervals (even-odd). Drawing it on an offscreen
+ * and blitting it back was unreliable in WebKit 26 (the blit of a canvas just
+ * modified by clearRect was sometimes lost), and the clip also avoids a resample.
+ *
+ * The offscreens only cover the line area, aligned on the device pixel grid.
+ */
+function _renderSkipInk(
+    state: CanvasRenderState,
+    segments: TextBounds[],
+    letterSpacing: number,
+    baseline: number,
+    wm: WRITING_MODE,
+    isVertical: boolean,
+    reverse: boolean,
+    pad: number,
+    gap: number,
+    lines: TEXT_DECORATION_LINE[],
+    drawLine: (line: TEXT_DECORATION_LINE) => void,
+): void {
+    const scale = state.options.scale;
+    const ox = state.options.x;
+    const oy = state.options.y;
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const { bounds } of segments) {
+        minX = Math.min(minX, bounds.left);
+        minY = Math.min(minY, bounds.top);
+        maxX = Math.max(maxX, bounds.left + bounds.width);
+        maxY = Math.max(maxY, bounds.top + bounds.height);
+    }
+    // Snap the region to device pixels so the blit does not resample the line.
+    const rx = ox + Math.floor((minX - pad - ox) * scale) / scale;
+    const ry = oy + Math.floor((minY - pad - oy) * scale) / scale;
+    const pw = Math.ceil((maxX + pad - rx) * scale);
+    const ph = Math.ceil((maxY + pad - ry) * scale);
+    if (!isFinite(pw) || !isFinite(ph) || pw <= 0 || ph <= 0) {
+        lines.forEach(drawLine);
+        return;
+    }
+
+    const mainCtx = state.ctx;
+    const prepare = (canvas: HTMLCanvasElement): CanvasRenderingContext2D => {
+        // No `willReadFrequently` on pooled canvases (blank blits observed in WebKit 26).
+        const ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
+        ctx.setTransform(scale, 0, 0, scale, -rx * scale, -ry * scale);
+        ctx.font = mainCtx.font;
+        ctx.direction = mainCtx.direction;
+        ctx.textAlign = mainCtx.textAlign;
+        ctx.textBaseline = mainCtx.textBaseline;
+        return ctx;
+    };
+
+    const band = state.canvasPool.acquire(pw, ph);
+    const ink = state.canvasPool.acquire(pw, ph);
+    const bandCtx = prepare(band);
+    const inkCtx = prepare(ink);
+
+    // Device-pixel axes: `along` runs with the line, `across` perpendicular to it.
+    const alongSize = isVertical ? ph : pw;
+    const acrossSize = isVertical ? pw : ph;
+    const alphaAt = (data: Uint8ClampedArray, along: number, across: number): number =>
+        data[((isVertical ? along * pw + across : across * pw + along) << 2) + 3];
+    // Ignore the faint anti-aliasing fringe of glyphs.
+    const INK_THRESHOLD = 64;
+
+    try {
+        // Glyph ink.
+        inkCtx.fillStyle = '#000';
+        state.ctx = inkCtx;
+        for (const segment of segments) {
+            if (segment.text.trim().length) {
+                renderTextWithLetterSpacing(state, segment, letterSpacing, baseline, wm, false, reverse);
+            }
+        }
+        state.ctx = mainCtx;
+        const inkData = inkCtx.getImageData(0, 0, pw, ph).data;
+
+        const reach = Math.max(1, Math.round(gap * scale));
+
+        for (const line of lines) {
+            // Cross extent of this line's band.
+            bandCtx.setTransform(1, 0, 0, 1, 0, 0);
+            bandCtx.clearRect(0, 0, pw, ph);
+            bandCtx.setTransform(scale, 0, 0, scale, -rx * scale, -ry * scale);
+            bandCtx.fillStyle = '#000';
+            state.ctx = bandCtx;
+            drawLine(line);
+            state.ctx = mainCtx;
+            const bandData = bandCtx.getImageData(0, 0, pw, ph).data;
+
+            let lo = acrossSize;
+            let hi = -1;
+            for (let c = 0; c < acrossSize; c++) {
+                for (let a = 0; a < alongSize; a++) {
+                    // Any coverage counts, so the cut also removes the line's AA edges.
+                    if (alphaAt(bandData, a, c) > 0) {
+                        lo = Math.min(lo, c);
+                        hi = Math.max(hi, c);
+                        break;
+                    }
+                }
+            }
+            if (hi < lo) {
+                drawLine(line);
+                continue;
+            }
+
+            // Intervals along the line where ink crosses the band, widened by
+            // `reach` and merged when they overlap (required by the even-odd clip).
+            const cuts: [number, number][] = [];
+            let start = -1;
+            const cut = (from: number, to: number): void => {
+                const a0 = Math.max(0, from - reach);
+                const a1 = Math.min(alongSize, to + reach);
+                const last = cuts[cuts.length - 1];
+                if (last && a0 <= last[1]) {
+                    last[1] = Math.max(last[1], a1);
+                } else {
+                    cuts.push([a0, a1]);
+                }
+            };
+            for (let a = 0; a <= alongSize; a++) {
+                let hit = false;
+                if (a < alongSize) {
+                    for (let c = lo; c <= hi; c++) {
+                        if (alphaAt(inkData, a, c) >= INK_THRESHOLD) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                if (hit && start < 0) {
+                    start = a;
+                } else if (!hit && start >= 0) {
+                    cut(start, a);
+                    start = -1;
+                }
+            }
+
+            if (!cuts.length) {
+                drawLine(line);
+                continue;
+            }
+
+            // Clip: whole region minus each cut (over the band's cross extent),
+            // expressed in the target's user space (offscreen px → CSS px).
+            mainCtx.save();
+            mainCtx.beginPath();
+            mainCtx.rect(rx, ry, pw / scale, ph / scale);
+            for (const [a0, a1] of cuts) {
+                if (isVertical) {
+                    mainCtx.rect(rx + lo / scale, ry + a0 / scale, (hi - lo + 1) / scale, (a1 - a0) / scale);
+                } else {
+                    mainCtx.rect(rx + a0 / scale, ry + lo / scale, (a1 - a0) / scale, (hi - lo + 1) / scale);
+                }
+            }
+            mainCtx.clip('evenodd');
+            drawLine(line);
+            mainCtx.restore();
+        }
+    } finally {
+        state.ctx = mainCtx;
+        state.canvasPool.release(ink);
+        state.canvasPool.release(band);
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -152,14 +152,16 @@
 <li>position</li>
 <li>right</li>
 <li>ruby-align (<code>start</code>, <code>center</code>, <code>space-around</code>, <code>space-between</code>)</li>
-<li>ruby-position (<code>over</code>, <code>under</code>, <code>inter-character</code>)</li>
+<li>ruby-position (<code>over</code>, <code>under</code>, <code>inter-character</code>; the <code>inter-character</code> value is only implemented by WebKit)</li>
 <li>text-align</li>
 <li>text-decoration<ul>
-<li>text-decoration-color</li>
-<li>text-decoration-line</li>
+<li>text-decoration-color (falls back to the text <code>color</code>, alpha included)</li>
+<li>text-decoration-line (propagated from ancestors to inline descendants, as browsers do)</li>
 <li>text-decoration-style</li>
-<li>text-decoration-thickness</li>
-<li>text-decoration-inset</li>
+<li>text-decoration-thickness (<code>auto</code>/<code>from-font</code> scale with the font size: 16px → 1px)</li>
+<li>text-decoration-inset (<strong>Firefox only</strong>)</li>
+<li>text-decoration-skip-ink (<code>auto</code>, <code>none</code>, <code>all</code>; underlines and overlines are cut straight across where glyphs cross them, line-through is never skipped)</li>
+<li><code>text-shadow</code> is also applied to decoration lines</li>
 </ul>
 </li>
 <li>text-emphasis<ul>
@@ -266,6 +268,20 @@
 <li><code>::placeholder</code> — <code>color</code>, <code>opacity</code>, <code>font-weight</code>, <code>font-style</code>, <code>background-color</code> on <code>&lt;input&gt;</code> and <code>&lt;textarea&gt;</code> elements when the placeholder text is shown (empty value)</li>
 <li><code>::marker</code> — <code>color</code>, <code>font-family</code> on <code>&lt;li&gt;</code> elements; overrides the default list marker color/font</li>
 </ul>
+<h3>Browser limitations</h3>
+<p>html2canvas reads the browser&#39;s computed styles and draws with its Canvas 2D API, so it is limited by what the browser running it supports.</p>
+<ul>
+<li><strong>WebKit / Safari</strong>: <code>ctx.filter</code> is accepted but has no effect. html2canvas detects it and switches to a fallback for <code>filter</code>, <code>backdrop-filter</code> and the blur of <code>box-shadow</code> / <code>text-shadow</code>:<ul>
+<li>single-colour blurs (<code>box-shadow</code>, <code>text-shadow</code>, <code>drop-shadow()</code>) use canvas shadows, which give the same Gaussian;</li>
+<li><code>blur()</code> of coloured content is computed in software;</li>
+<li>colour functions (<code>brightness()</code>, <code>contrast()</code>, <code>grayscale()</code>, <code>hue-rotate()</code>, <code>invert()</code>, <code>opacity()</code>, <code>saturate()</code>, <code>sepia()</code>) are applied per pixel.</li>
+<li>The result matches Chromium&#39;s native rendering closely, but it is slower: reading pixels back from the GPU costs up to about a second on the first capture of a page.</li>
+</ul>
+</li>
+<li><strong>WebKit / Safari</strong>: <code>box-decoration-break</code> is only supported prefixed (<code>-webkit-box-decoration-break</code>); html2canvas reads both.</li>
+<li><strong>Firefox</strong>: <code>-webkit-box-reflect</code> is not supported natively (see the inline-style workaround above).</li>
+<li><code>text-decoration-inset</code> is currently only implemented by Firefox; the <code>inter-character</code> value of <code>ruby-position</code> only by WebKit (<code>over</code> and <code>under</code> work everywhere).</li>
+</ul>
 <h3>Unsupported CSS properties</h3>
 <p>These CSS properties are <strong>NOT</strong> currently supported</p>
 <ul>
@@ -328,4 +344,4 @@
     <path d="M0 0h24v24H0z" fill="none"/>
     <path d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z"/>
 </svg>
-</div> </a> </div> </div> <footer><div class="footer-inner">Created by <a href="https://hertzen.com">Niklas von Hertzen</a>. Licensed under the MIT License.</div></footer> </div>  <astro-island uid="DeebH" prefix="r5" component-url="/html2canvas/_astro/example.DyiyLN9K.js" component-export="default" renderer-url="/html2canvas/_astro/client.Bz692-Ao.js" props="{&quot;base&quot;:[0,&quot;/html2canvas&quot;]}" ssr client="load" opts="{&quot;name&quot;:&quot;Example&quot;,&quot;value&quot;:true}" await-children><div data-html2canvas-ignore="true"><div class="example-fab-container" style="visibility:hidden;transition:visibility 0.3s cubic-bezier(0.42, 0, 0.58, 1)"><div class="example-fab-anchor"><div id="tryhtml2canvas" class="example-fab-btn"><img src="/html2canvas/ic_camera_alt_black_24px.svg" alt="Try html2canvas"/></div></div><div class="example-fab-menu" style="opacity:0;transform:scale(0);transition:transform 0.3s cubic-bezier(0.42, 0, 0.58, 1), opacity 0.3s cubic-bezier(0.42, 0, 0.58, 1)"><div class="example-fab-panel"><h4>Try out html2canvas</h4><p>Test out html2canvas by rendering the viewport from the current page.</p><div class="example-capture-btn">Capture</div></div></div></div></div><!--astro:end--></astro-island> </body></html>
+</div> </a> </div> </div> <footer><div class="footer-inner">Created by <a href="https://hertzen.com">Niklas von Hertzen</a>. Licensed under the MIT License.</div></footer> </div>  <astro-island uid="DeebH" prefix="r5" component-url="/html2canvas/_astro/example.C4k0NTBl.js" component-export="default" renderer-url="/html2canvas/_astro/client.Bz692-Ao.js" props="{&quot;base&quot;:[0,&quot;/html2canvas&quot;]}" ssr client="load" opts="{&quot;name&quot;:&quot;Example&quot;,&quot;value&quot;:true}" await-children><div data-html2canvas-ignore="true"><div class="example-fab-container" style="visibility:hidden;transition:visibility 0.3s cubic-bezier(0.42, 0, 0.58, 1)"><div class="example-fab-anchor"><div id="tryhtml2canvas" class="example-fab-btn"><img src="/html2canvas/ic_camera_alt_black_24px.svg" alt="Try html2canvas"/></div></div><div class="example-fab-menu" style="opacity:0;transform:scale(0);transition:transform 0.3s cubic-bezier(0.42, 0, 0.58, 1), opacity 0.3s cubic-bezier(0.42, 0, 0.58, 1)"><div class="example-fab-panel"><h4>Try out html2canvas</h4><p>Test out html2canvas by rendering the viewport from the current page.</p><div class="example-capture-btn">Capture</div></div></div></div></div><!--astro:end--></astro-island> </body></html>

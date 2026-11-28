@@ -6,6 +6,7 @@ import { BORDER_STYLE } from '../../css/property-descriptors/border-style';
 import { BOX_DECORATION_BREAK } from '../../css/property-descriptors/box-decoration-break';
 import { DIRECTION } from '../../css/property-descriptors/direction';
 import { DISPLAY } from '../../css/property-descriptors/display';
+import { CSSFilterList } from '../../css/property-descriptors/filter';
 import { MASK_CLIP } from '../../css/property-descriptors/mask-clip';
 import { MASK_COMPOSITE, maskCompositeToCanvas } from '../../css/property-descriptors/mask-composite';
 import { MASK_MODE } from '../../css/property-descriptors/mask-mode';
@@ -47,8 +48,8 @@ import { isBackdropFilterEffect, isReflectEffect, isTransformEffect, ReflectEffe
 import { Path } from '../path';
 import { ElementPaint } from '../stacking-context';
 import { Vector } from '../vector';
+import { applyCanvasFilters, fillBlurred } from './canvas-filter';
 import {
-    buildFilterString,
     canvasMask,
     canvasPath,
     CanvasRenderState,
@@ -1413,15 +1414,15 @@ export async function renderDashedDottedBorder(
 export function renderBackdropFilter(state: CanvasRenderState, paint: ElementPaint): void {
     // Collect the filter string from the BackdropFilterEffect on this element only
     // (not inherited ancestors — backdrop-filter is not inherited).
-    let filterString = '';
+    let filterList: CSSFilterList = [];
     for (const effect of paint.effects) {
         if (isBackdropFilterEffect(effect)) {
-            filterString = buildFilterString(effect.filter);
+            filterList = effect.filter;
             break;
         }
     }
 
-    if (!filterString) {
+    if (!filterList.length) {
         return;
     }
 
@@ -1467,9 +1468,7 @@ export function renderBackdropFilter(state: CanvasRenderState, paint: ElementPai
 
     // Step 2 — Apply the CSS filter to the captured region.
     const filtered = state.canvasPool.acquire(srcW, srcH);
-    const filteredCtx = filtered.getContext('2d') as CanvasRenderingContext2D;
-    filteredCtx.filter = filterString;
-    filteredCtx.drawImage(offscreen, 0, 0);
+    applyCanvasFilters(state.canvasPool, offscreen, filtered, filterList);
     state.canvasPool.release(offscreen);
 
     // Step 3 — Paint the filtered region back, clipped to the padding-box shape.
@@ -1726,18 +1725,18 @@ function _renderBoxShadows(state: CanvasRenderState, paint: ElementPaint): void 
             );
             if (shadow.inset) {
                 canvasPath(state, borderBoxArea);
-                state.ctx.clip();
-                canvasMask(state, shadowPaintingArea);
             } else {
                 canvasMask(state, borderBoxArea);
-                state.ctx.clip();
-                canvasPath(state, shadowPaintingArea);
             }
-            state.ctx.fillStyle = asString(shadow.color);
-            if (shadow.blur.number) {
-                state.ctx.filter = `blur(${shadow.blur.number / 2}px)`;
-            }
-            state.ctx.fill();
+            state.ctx.clip();
+            // fillBlurred falls back to canvas shadows where ctx.filter is a no-op (WebKit).
+            fillBlurred(state.ctx, shadow.blur.number / 2, shadow.color, deviceShift => {
+                if (shadow.inset) {
+                    canvasMask(state, shadowPaintingArea, deviceShift);
+                } else {
+                    canvasPath(state, shadowPaintingArea);
+                }
+            });
             state.ctx.restore();
         });
 }

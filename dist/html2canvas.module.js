@@ -4716,6 +4716,24 @@ var textDecorationLine = {
     },
 };
 
+var textDecorationSkipInk = {
+    name: 'text-decoration-skip-ink',
+    initialValue: 'auto',
+    prefix: false,
+    type: 2 /* PropertyDescriptorParsingType.IDENT_VALUE */,
+    parse: function (_context, value) {
+        switch (value) {
+            case 'none':
+                return 1 /* TEXT_DECORATION_SKIP_INK.NONE */;
+            case 'all':
+                return 2 /* TEXT_DECORATION_SKIP_INK.ALL */;
+            case 'auto':
+            default:
+                return 0 /* TEXT_DECORATION_SKIP_INK.AUTO */;
+        }
+    },
+};
+
 var textDecorationStyle = {
     name: 'text-decoration-style',
     initialValue: 'solid',
@@ -5563,6 +5581,7 @@ var CSSParsedDeclaration = /** @class */ (function () {
         this.textDecorationColor = parse(context, textDecorationColor, (_h = declaration.textDecorationColor) !== null && _h !== void 0 ? _h : declaration.color);
         this.textDecorationInset = parse(context, textDecorationInset, declaration.textDecorationInset);
         this.textDecorationLine = parse(context, textDecorationLine, (_j = declaration.textDecorationLine) !== null && _j !== void 0 ? _j : declaration.textDecoration);
+        this.textDecorationSkipInk = parse(context, textDecorationSkipInk, declaration.textDecorationSkipInk);
         this.textDecorationStyle = parse(context, textDecorationStyle, declaration.textDecorationStyle);
         this.textDecorationThickness = parse(context, textDecorationThickness, declaration.textDecorationThickness);
         this.textEmphasisColor = parse(context, textEmphasisColor, declaration.textEmphasisColor);
@@ -10504,6 +10523,427 @@ var createPathFromCurves = function (outer1, inner1, outer2, inner2) {
     return path;
 };
 
+/**
+ * CSS filter support for the Canvas 2D renderer, with a fallback for engines
+ * where `CanvasRenderingContext2D.filter` is accepted but has no effect
+ * (WebKit / Safari).
+ *
+ * Fallback strategy:
+ *  - single-colour blurs (box-shadow, text-shadow, drop-shadow) use the canvas
+ *    shadow pipeline (`shadowBlur`), which every engine implements with the same
+ *    Gaussian as `ctx.filter`. The shape is drawn off-canvas and only its shadow
+ *    is brought back with `shadowOffsetX`;
+ *  - `blur()` of coloured content is a software Gaussian (3 box passes);
+ *  - colour functions use the Filter Effects matrices, per pixel.
+ *
+ * Lengths follow the `ctx.filter` semantics used by the callers: they are in
+ * device pixels and not affected by the context transform.
+ */
+var canvasFilterSupport;
+/**
+ * True when `ctx.filter` actually filters pixels. Detected once by blurring a
+ * small square and checking that the blur spread outside of it. When detection
+ * is impossible (no 2D context, e.g. jsdom) native support is assumed.
+ */
+function supportsCanvasFilter(ownerDocument) {
+    if (ownerDocument === void 0) { ownerDocument = document; }
+    if (canvasFilterSupport !== undefined) {
+        return canvasFilterSupport;
+    }
+    try {
+        var canvas = ownerDocument.createElement('canvas');
+        canvas.width = canvas.height = 12;
+        var ctx = canvas.getContext('2d');
+        if (!ctx || typeof ctx.getImageData !== 'function') {
+            canvasFilterSupport = true;
+            return canvasFilterSupport;
+        }
+        ctx.filter = 'blur(2px)';
+        ctx.fillRect(4, 4, 4, 4);
+        canvasFilterSupport = ctx.getImageData(1, 6, 1, 1).data[3] > 0;
+    }
+    catch (_a) {
+        canvasFilterSupport = true;
+    }
+    return canvasFilterSupport;
+}
+// ---------------------------------------------------------------------------
+// Shadow-based blur (single colour)
+// ---------------------------------------------------------------------------
+/**
+ * Horizontal device-space shift used to draw a shape outside of the canvas so
+ * that only its shadow (offset back by the same amount) is visible.
+ */
+var offCanvasShift = function (ctx) {
+    var _a = ctx.canvas, width = _a.width, height = _a.height;
+    return 4 * Math.max(width, height) + 1000;
+};
+/** Same colour, fully opaque (the shadow takes its alpha from the source). */
+var opaque = function (color) { return asString(((color & 0xffffff00) | 0xff) >>> 0); };
+/**
+ * Runs `draw` so that only its Gaussian-blurred shadow is painted.
+ *
+ * `draw` must paint in the current transform (it is shifted in device space)
+ * and may call `setTransform(1, 0, 0, 1, 0, 0)` through `deviceShift`.
+ */
+function paintShadowOnly(ctx, sigma, shadowColor, offsetX, offsetY, draw) {
+    var shift = offCanvasShift(ctx);
+    var m = ctx.getTransform();
+    ctx.save();
+    ctx.setTransform(m.a, m.b, m.c, m.d, m.e + shift, m.f);
+    ctx.shadowColor = shadowColor;
+    // Canvas shadows: standard deviation = shadowBlur / 2.
+    ctx.shadowBlur = sigma * 2;
+    ctx.shadowOffsetX = offsetX - shift;
+    ctx.shadowOffsetY = offsetY;
+    draw(shift);
+    ctx.restore();
+}
+/**
+ * Draws an image blurred by `sigma` device pixels. The image is expected to be
+ * painted in a single colour (`color`), as for text-shadow layers.
+ */
+function drawImageBlurred(ctx, image, sigma, color, sx, sy, sw, sh, dx, dy, dw, dh) {
+    var _a;
+    if (sigma <= 0) {
+        ctx.drawImage(image, sx, sy, sw, sh, dx, dy, dw, dh);
+        return;
+    }
+    if (supportsCanvasFilter((_a = ctx.canvas.ownerDocument) !== null && _a !== void 0 ? _a : document)) {
+        ctx.save();
+        ctx.filter = "blur(".concat(sigma, "px)");
+        ctx.drawImage(image, sx, sy, sw, sh, dx, dy, dw, dh);
+        ctx.restore();
+        return;
+    }
+    // The source alpha already carries the colour alpha: use an opaque shadow colour.
+    paintShadowOnly(ctx, sigma, opaque(color), 0, 0, function () { return ctx.drawImage(image, sx, sy, sw, sh, dx, dy, dw, dh); });
+}
+/**
+ * Fills the path produced by `buildPath` with `color`, blurred by `sigma`
+ * device pixels. `buildPath(deviceShift)` must begin a new path; any part built
+ * in device space (identity transform) must be offset by `deviceShift`.
+ */
+function fillBlurred(ctx, sigma, color, buildPath) {
+    var _a;
+    if (sigma <= 0 || supportsCanvasFilter((_a = ctx.canvas.ownerDocument) !== null && _a !== void 0 ? _a : document)) {
+        ctx.save();
+        if (sigma > 0) {
+            ctx.filter = "blur(".concat(sigma, "px)");
+        }
+        buildPath(0);
+        ctx.fillStyle = asString(color);
+        ctx.fill();
+        ctx.restore();
+        return;
+    }
+    paintShadowOnly(ctx, sigma, asString(color), 0, 0, function (shift) {
+        buildPath(shift);
+        ctx.fillStyle = '#000';
+        ctx.fill();
+    });
+}
+// ---------------------------------------------------------------------------
+// Full filter list (filter / backdrop-filter)
+// ---------------------------------------------------------------------------
+/**
+ * Draws `source` into `target` (same size, identity transform) through the
+ * filter list. Uses `ctx.filter` when supported, the fallback otherwise.
+ */
+function applyCanvasFilters(pool, source, target, filters) {
+    var _a;
+    var targetCtx = target.getContext('2d');
+    if (supportsCanvasFilter((_a = target.ownerDocument) !== null && _a !== void 0 ? _a : document)) {
+        targetCtx.filter = filterListToString(filters);
+        targetCtx.drawImage(source, 0, 0);
+        targetCtx.filter = 'none';
+        return;
+    }
+    var width = source.width, height = source.height;
+    var current = source;
+    var i = 0;
+    var _loop_1 = function () {
+        var f = filters[i];
+        var next = pool.acquire(width, height);
+        // No `willReadFrequently` on pooled canvases: observed in WebKit 26, the
+        // result of the pass is then lost when blitted (content ends up blank).
+        var nextCtx = next.getContext('2d');
+        if (f.type === 1 /* FilterType.BLUR */) {
+            nextCtx.drawImage(current, 0, 0);
+            gaussianBlur(nextCtx, f.radius.number);
+            i++;
+        }
+        else if (f.type === 0 /* FilterType.DROP_SHADOW */) {
+            var ds = f;
+            // Measured on ctx.filter: drop-shadow's blur length is the standard deviation.
+            paintShadowOnly(nextCtx, ds.blur.number, asString(ds.color), ds.offsetX.number, ds.offsetY.number, function () {
+                return nextCtx.drawImage(current, 0, 0);
+            });
+            nextCtx.drawImage(current, 0, 0);
+            i++;
+        }
+        else {
+            // Batch consecutive colour functions into a single pixel pass.
+            var j = i;
+            while (j < filters.length &&
+                filters[j].type !== 1 /* FilterType.BLUR */ &&
+                filters[j].type !== 0 /* FilterType.DROP_SHADOW */) {
+                j++;
+            }
+            nextCtx.drawImage(current, 0, 0);
+            applyColorFilters(nextCtx, filters.slice(i, j));
+            i = j;
+        }
+        if (current !== source) {
+            pool.release(current);
+        }
+        current = next;
+    };
+    while (i < filters.length) {
+        _loop_1();
+    }
+    targetCtx.drawImage(current, 0, 0);
+    if (current !== source) {
+        pool.release(current);
+    }
+}
+var clamp01 = function (v) { return (v < 0 ? 0 : v > 1 ? 1 : v); };
+var linear = function (slope, intercept) { return ({
+    m: [slope, 0, 0, intercept, 0, slope, 0, intercept, 0, 0, slope, intercept],
+    a: 1,
+}); };
+var matrix3 = function (r) { return ({
+    m: [r[0], r[1], r[2], 0, r[3], r[4], r[5], 0, r[6], r[7], r[8], 0],
+    a: 1,
+}); };
+function colorOpFor(f) {
+    if (f.type === 5 /* FilterType.HUE_ROTATE */) {
+        var rad = (f.angle * Math.PI) / 180;
+        var c = Math.cos(rad);
+        var s = Math.sin(rad);
+        return matrix3([
+            0.213 + c * 0.787 - s * 0.213,
+            0.715 - c * 0.715 - s * 0.715,
+            0.072 - c * 0.072 + s * 0.928,
+            0.213 - c * 0.213 + s * 0.143,
+            0.715 + c * 0.285 + s * 0.14,
+            0.072 - c * 0.072 - s * 0.283,
+            0.213 - c * 0.213 - s * 0.787,
+            0.715 - c * 0.715 + s * 0.715,
+            0.072 + c * 0.928 + s * 0.072,
+        ]);
+    }
+    var amount = f.amount;
+    switch (f.type) {
+        case 2 /* FilterType.BRIGHTNESS */:
+            return linear(amount, 0);
+        case 3 /* FilterType.CONTRAST */:
+            return linear(amount, 0.5 - 0.5 * amount);
+        case 6 /* FilterType.INVERT */: {
+            var a = clamp01(amount);
+            return linear(1 - 2 * a, a);
+        }
+        case 7 /* FilterType.OPACITY */:
+            return { m: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0], a: clamp01(amount) };
+        case 4 /* FilterType.GRAYSCALE */: {
+            var g = 1 - clamp01(amount);
+            return matrix3([
+                0.2126 + 0.7874 * g,
+                0.7152 - 0.7152 * g,
+                0.0722 - 0.0722 * g,
+                0.2126 - 0.2126 * g,
+                0.7152 + 0.2848 * g,
+                0.0722 - 0.0722 * g,
+                0.2126 - 0.2126 * g,
+                0.7152 - 0.7152 * g,
+                0.0722 + 0.9278 * g,
+            ]);
+        }
+        case 9 /* FilterType.SEPIA */: {
+            var s = 1 - clamp01(amount);
+            return matrix3([
+                0.393 + 0.607 * s,
+                0.769 - 0.769 * s,
+                0.189 - 0.189 * s,
+                0.349 - 0.349 * s,
+                0.686 + 0.314 * s,
+                0.168 - 0.168 * s,
+                0.272 - 0.272 * s,
+                0.534 - 0.534 * s,
+                0.131 + 0.869 * s,
+            ]);
+        }
+        case 8 /* FilterType.SATURATE */:
+        default: {
+            var s = amount;
+            return matrix3([
+                0.213 + 0.787 * s,
+                0.715 - 0.715 * s,
+                0.072 - 0.072 * s,
+                0.213 - 0.213 * s,
+                0.715 + 0.285 * s,
+                0.072 - 0.072 * s,
+                0.213 - 0.213 * s,
+                0.715 - 0.715 * s,
+                0.072 + 0.928 * s,
+            ]);
+        }
+    }
+}
+/**
+ * Applies colour ops to non-premultiplied RGBA bytes in place. Each op is
+ * clamped to [0, 1], like each filter primitive in the browser.
+ */
+function applyColorOps(data, ops) {
+    for (var p = 0; p < data.length; p += 4) {
+        var alpha = data[p + 3] / 255;
+        if (alpha === 0) {
+            continue;
+        }
+        var r = data[p] / 255;
+        var g = data[p + 1] / 255;
+        var b = data[p + 2] / 255;
+        for (var _i = 0, ops_1 = ops; _i < ops_1.length; _i++) {
+            var _a = ops_1[_i], m = _a.m, a = _a.a;
+            var nr = m[0] * r + m[1] * g + m[2] * b + m[3];
+            var ng = m[4] * r + m[5] * g + m[6] * b + m[7];
+            var nb = m[8] * r + m[9] * g + m[10] * b + m[11];
+            r = clamp01(nr);
+            g = clamp01(ng);
+            b = clamp01(nb);
+            alpha *= a;
+        }
+        data[p] = r * 255;
+        data[p + 1] = g * 255;
+        data[p + 2] = b * 255;
+        data[p + 3] = alpha * 255;
+    }
+}
+function applyColorFilters(ctx, filters) {
+    var _a = ctx.canvas, width = _a.width, height = _a.height;
+    var image = ctx.getImageData(0, 0, width, height);
+    applyColorOps(image.data, filters.map(function (f) { return colorOpFor(f); }));
+    ctx.putImageData(image, 0, 0);
+}
+// ---------------------------------------------------------------------------
+// Software Gaussian blur (coloured content)
+// ---------------------------------------------------------------------------
+/** Box sizes approximating a Gaussian of `sigma` with `n` passes (Kovesi). */
+function boxesForGauss(sigma, n) {
+    if (n === void 0) { n = 3; }
+    var wIdeal = Math.sqrt((12 * sigma * sigma) / n + 1);
+    var wl = Math.floor(wIdeal);
+    if (wl % 2 === 0) {
+        wl--;
+    }
+    var wu = wl + 2;
+    var mIdeal = (12 * sigma * sigma - n * wl * wl - 4 * n * wl - 3 * n) / (-4 * wl - 4);
+    var m = Math.round(mIdeal);
+    var sizes = [];
+    for (var i = 0; i < n; i++) {
+        sizes.push(i < m ? wl : wu);
+    }
+    return sizes;
+}
+/** One box pass along rows (`horizontal`) or columns, zero outside the region. */
+function boxPass(src, dst, w, h, r, horizontal) {
+    var lines = horizontal ? h : w;
+    var len = horizontal ? w : h;
+    var step = horizontal ? 4 : w * 4;
+    var lineStep = horizontal ? w * 4 : 4;
+    var norm = 1 / (2 * r + 1);
+    for (var line = 0; line < lines; line++) {
+        var base = line * lineStep;
+        for (var ch = 0; ch < 4; ch++) {
+            var sum = 0;
+            // Initial window [-r, r] around index 0.
+            for (var k = 0; k <= r && k < len; k++) {
+                sum += src[base + k * step + ch];
+            }
+            for (var k = 0; k < len; k++) {
+                dst[base + k * step + ch] = sum * norm;
+                var add = k + r + 1;
+                var sub = k - r;
+                if (add < len) {
+                    sum += src[base + add * step + ch];
+                }
+                if (sub >= 0) {
+                    sum -= src[base + sub * step + ch];
+                }
+            }
+        }
+    }
+}
+/**
+ * Gaussian blur (`sigma` in device pixels) of the canvas content, in place.
+ * Works on premultiplied colours, only over the bounding box of non-transparent
+ * pixels expanded by 3σ.
+ */
+function gaussianBlur(ctx, sigma) {
+    if (sigma <= 0) {
+        return;
+    }
+    var _a = ctx.canvas, width = _a.width, height = _a.height;
+    var full = ctx.getImageData(0, 0, width, height).data;
+    var minX = width;
+    var minY = height;
+    var maxX = -1;
+    var maxY = -1;
+    for (var y = 0; y < height; y++) {
+        for (var x = 0; x < width; x++) {
+            if (full[(y * width + x) * 4 + 3] !== 0) {
+                if (x < minX)
+                    minX = x;
+                if (x > maxX)
+                    maxX = x;
+                if (y < minY)
+                    minY = y;
+                if (y > maxY)
+                    maxY = y;
+            }
+        }
+    }
+    if (maxX < 0) {
+        return;
+    }
+    var spread = Math.ceil(sigma * 3);
+    var x0 = Math.max(0, minX - spread);
+    var y0 = Math.max(0, minY - spread);
+    var w = Math.min(width, maxX + spread + 1) - x0;
+    var h = Math.min(height, maxY + spread + 1) - y0;
+    var image = ctx.getImageData(x0, y0, w, h);
+    var data = image.data;
+    var a = new Float32Array(w * h * 4);
+    var b = new Float32Array(w * h * 4);
+    for (var p = 0; p < data.length; p += 4) {
+        var alpha = data[p + 3] / 255;
+        a[p] = data[p] * alpha;
+        a[p + 1] = data[p + 1] * alpha;
+        a[p + 2] = data[p + 2] * alpha;
+        a[p + 3] = data[p + 3];
+    }
+    for (var _i = 0, _b = boxesForGauss(sigma); _i < _b.length; _i++) {
+        var size = _b[_i];
+        var r = (size - 1) / 2;
+        boxPass(a, b, w, h, r, true);
+        boxPass(b, a, w, h, r, false);
+    }
+    // Each horizontal + vertical pair ends in `a`: un-premultiply back into `data`.
+    for (var p = 0; p < data.length; p += 4) {
+        var alpha = a[p + 3];
+        if (alpha <= 0) {
+            data[p] = data[p + 1] = data[p + 2] = data[p + 3] = 0;
+            continue;
+        }
+        var k = 255 / alpha;
+        data[p] = a[p] * k;
+        data[p + 1] = a[p + 1] * k;
+        data[p + 2] = a[p + 2] * k;
+        data[p + 3] = alpha;
+    }
+    ctx.putImageData(image, x0, y0);
+}
+
 // ---------------------------------------------------------------------------
 // Image smoothing resolution
 // ---------------------------------------------------------------------------
@@ -10562,10 +11002,16 @@ function canvasPath(state, paths) {
     formatPath(state.ctx, paths);
     state.ctx.closePath();
 }
-function canvasMask(state, paths) {
+/**
+ * Builds a path covering the whole canvas minus `paths`.
+ * `deviceShift` offsets the canvas rectangle horizontally in device pixels,
+ * for callers drawing in a device-shifted transform (see `fillBlurred`).
+ */
+function canvasMask(state, paths, deviceShift) {
+    if (deviceShift === void 0) { deviceShift = 0; }
     state.ctx.beginPath();
     state.ctx.save();
-    state.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    state.ctx.setTransform(1, 0, 0, 1, deviceShift, 0);
     state.ctx.moveTo(0, 0);
     state.ctx.lineTo(state.canvas.width, 0);
     state.ctx.lineTo(state.canvas.width, state.canvas.height);
@@ -10633,17 +11079,6 @@ function getLinearGradientCanvas(state, key, width, height, paint) {
     paint(ctx, width, height);
     state.gradientCanvasCache.set(key, canvas);
     return canvas;
-}
-// ---------------------------------------------------------------------------
-// Filter string builder (shared by filter and backdrop-filter rendering)
-// ---------------------------------------------------------------------------
-/**
- * Converts a CSSFilterList into a CSS `filter` property string usable by
- * CanvasRenderingContext2D.filter. Delegates to filterListToString (defined
- * alongside the const enum in filter.ts) to avoid cross-module const enum issues.
- */
-function buildFilterString(filterList) {
-    return filterListToString(filterList);
 }
 
 // ---------------------------------------------------------------------------
@@ -10832,6 +11267,35 @@ function renderTextWithLetterSpacing(state, text, letterSpacing, baseline, writi
 // Decoration lines
 // ---------------------------------------------------------------------------
 /**
+ * Blink engine (Chrome, Edge, Opera…). `state.isChrome` relies on `window.chrome`,
+ * which headless Chromium does not define, so the user agent is checked too.
+ */
+var isBlink = function (state) {
+    return state.isChrome || (typeof navigator !== 'undefined' && /Chrome\//.test(navigator.userAgent));
+};
+/**
+ * Top of a horizontal line-through, matching the engine html2canvas runs in.
+ * Canvas exposes no strikeout metrics and each engine places the line
+ * differently. Fitted on native rendering (Roboto, DejaVu Serif/Sans, 12–64px,
+ * mostly within 1px):
+ *  - Chromium: line centred 0.3em above the baseline;
+ *  - Firefox:  line top 0.25em above the baseline;
+ *  - WebKit:   line centred 0.27em above the baseline (+1px rounding offset).
+ */
+function lineThroughY(state, top, adjustedBaseline, thickness, fontSizePx) {
+    if (state.isFirefox) {
+        // Firefox glyphs are drawn at top + adjusted baseline (see renderTextWithLetterSpacing).
+        return Math.round(top + adjustedBaseline - 0.25 * fontSizePx);
+    }
+    // Chromium / WebKit glyphs are drawn from the box bottom; FontMetrics adds 2px
+    // to the measured baseline (see CanvasRenderer), remove it for the real one.
+    var baseline = top + adjustedBaseline - 2;
+    if (isBlink(state)) {
+        return Math.round(baseline - 0.3 * fontSizePx - thickness / 2);
+    }
+    return Math.round(baseline - 0.27 * fontSizePx - thickness / 2) + 1;
+}
+/**
  * Draws a single text-decoration line segment using the given style.
  * For horizontal text:  x, y = top-left corner, w = length along text, h = line thickness.
  * For vertical text:    x, y = top-left corner, w = line thickness,   h = length along text.
@@ -10972,7 +11436,7 @@ function renderDecorationLine(state, style, x, y, w, h, isVertical, textDecorati
 // ---------------------------------------------------------------------------
 function renderTextNode(state, text, styles, firstLineStyles) {
     return __awaiter(this, void 0, void 0, function () {
-        var _a, font, fontFamily, fontSize, fontSizePx, FIRST_LINE_TOLERANCE, firstLineTop, RUBY_TEXT_MASK, renderTextBounds, paintOrder, wm, isVertical, baseline, lineStartMap, lineEndMap, isFirstInLine, lineMin, lineMax_1, _i, renderTextBounds_1, tb, lineKey, start, end, minEntry, maxEntry, clamp, anchor;
+        var _a, font, fontFamily, fontSize, fontSizePx, FIRST_LINE_TOLERANCE, firstLineTop, RUBY_TEXT_MASK, renderTextBounds, paintOrder, wm, isVertical, baseline, lineStartMap, lineEndMap, isFirstInLine, lineSegmentsMap, lineMin, lineMax_1, lineSegments_1, _i, renderTextBounds_1, tb, lineKey, segments, start, end, minEntry, maxEntry, clamp, anchor;
         return __generator(this, function (_b) {
             _a = createFontStyle(styles), font = _a[0], fontFamily = _a[1], fontSize = _a[2];
             fontSizePx = getNumber(styles.fontSize);
@@ -10999,12 +11463,21 @@ function renderTextNode(state, text, styles, firstLineStyles) {
             lineStartMap = new Map();
             lineEndMap = new Map();
             isFirstInLine = new Set();
+            lineSegmentsMap = new Map();
             if (styles.textDecorationLine.length) {
                 lineMin = new Map();
                 lineMax_1 = new Map();
+                lineSegments_1 = new Map();
                 for (_i = 0, renderTextBounds_1 = renderTextBounds; _i < renderTextBounds_1.length; _i++) {
                     tb = renderTextBounds_1[_i];
                     lineKey = isVertical ? Math.round(tb.bounds.left) : Math.round(tb.bounds.top);
+                    segments = lineSegments_1.get(lineKey);
+                    if (segments) {
+                        segments.push(tb);
+                    }
+                    else {
+                        lineSegments_1.set(lineKey, [tb]);
+                    }
                     start = isVertical ? tb.bounds.top : tb.bounds.left;
                     end = isVertical ? tb.bounds.top + tb.bounds.height : tb.bounds.left + tb.bounds.width;
                     minEntry = lineMin.get(lineKey);
@@ -11026,6 +11499,7 @@ function renderTextNode(state, text, styles, firstLineStyles) {
                 lineMin.forEach(function (_a, lineKey) {
                     var firstTb = _a.tb;
                     lineEndMap.set(firstTb, lineMax_1.get(lineKey).val);
+                    lineSegmentsMap.set(firstTb, lineSegments_1.get(lineKey));
                 });
             }
             clamp = !isVertical && styles.webkitLineClamp > 0 ? computeLineClamp(renderTextBounds, styles.webkitLineClamp) : null;
@@ -11057,7 +11531,7 @@ function renderTextNode(state, text, styles, firstLineStyles) {
                             state.ctx.fillStyle = asString(!isTransparent(activeStyles.webkitTextFillColor)
                                 ? activeStyles.webkitTextFillColor
                                 : activeStyles.color);
-                            _renderTextFill(state, textBound, activeStyles, activeBaseline, wm, fontSizePx, isVertical, lineStartMap, lineEndMap, isFirstInLine);
+                            _renderTextFill(state, textBound, activeStyles, activeBaseline, wm, fontSizePx, isVertical, lineStartMap, lineEndMap, isFirstInLine, lineSegmentsMap);
                             // text-emphasis marks (CJK emphasis dots/shapes above or below glyphs)
                             if (activeStyles.textEmphasisStyle && textBound.text.trim().length) {
                                 _renderTextEmphasis(state, textBound, activeStyles, activeBaseline, wm);
@@ -11145,14 +11619,14 @@ function computeLineClamp(textBounds, maxLines) {
 // ---------------------------------------------------------------------------
 // Internal helper for FILL paint order layer
 // ---------------------------------------------------------------------------
-function _renderTextFill(state, textBound, styles, baseline, wm, fontSizePx, isVertical, lineStartMap, lineEndMap, isFirstInLine) {
+function _renderTextFill(state, textBound, styles, baseline, wm, fontSizePx, isVertical, lineStartMap, lineEndMap, isFirstInLine, lineSegmentsMap) {
     var textShadows = styles.textShadow;
     // <bdo dir="rtl"> (bidi-override + RTL) lays glyphs right-to-left; reverse the
     // grapheme order so a single fillText reproduces it. bidi-override with LTR
     // keeps logical order, so no reversal is needed there.
     var reverse = isBidiOverride(styles) && styles.direction === 1 /* DIRECTION.RTL */ && !isVertical;
     var decorate = function (colorOverride) {
-        return _renderTextDecorations(state, textBound, styles, baseline, wm, isVertical, fontSizePx, lineStartMap, lineEndMap, isFirstInLine, colorOverride);
+        return _renderTextDecorations(state, textBound, styles, baseline, wm, isVertical, fontSizePx, lineStartMap, lineEndMap, isFirstInLine, lineSegmentsMap, reverse, colorOverride);
     };
     var hasDecoration = styles.textDecorationLine.length > 0;
     if (textShadows.length && (textBound.text.trim().length || hasDecoration)) {
@@ -11194,15 +11668,8 @@ function _renderTextShadows(state, textBound, styles, baseline, wm, textShadows,
         // Decoration lines get the same shadow, painted on the same offscreen canvas.
         decorate === null || decorate === void 0 ? void 0 : decorate(asString(textShadow.color));
         state.ctx = mainCtx;
-        if (textShadow.blur.number > 0) {
-            state.ctx.save();
-            // Apply blur via ctx.filter on the main canvas drawImage call.
-            state.ctx.filter = "blur(".concat(textShadow.blur.number / 2, "px)");
-        }
-        state.ctx.drawImage(shadowCanvas, 0, 0, w, h, ox, oy, w / scale, h / scale);
-        if (textShadow.blur.number > 0) {
-            state.ctx.restore();
-        }
+        // Blur on the blit (ctx.filter, or canvas shadows where it is a no-op).
+        drawImageBlurred(state.ctx, shadowCanvas, textShadow.blur.number / 2, textShadow.color, 0, 0, w, h, ox, oy, w / scale, h / scale);
         // Return the shadow canvas to the pool for reuse.
         state.canvasPool.release(shadowCanvas);
     });
@@ -11215,7 +11682,8 @@ function _renderTextShadows(state, textBound, styles, baseline, wm, textShadows,
         state.ctx.restore();
     }
 }
-function _renderTextDecorations(state, textBound, styles, baseline, wm, isVertical, fontSizePx, lineStartMap, lineEndMap, isFirstInLine, colorOverride) {
+function _renderTextDecorations(state, textBound, styles, baseline, wm, isVertical, fontSizePx, lineStartMap, lineEndMap, isFirstInLine, lineSegmentsMap, reverse, colorOverride) {
+    var _a;
     // Decoration is drawn once per visual line, using the full span from
     // lineStart to lineEnd.  Skip all non-first segments — nothing to draw.
     if (!isFirstInLine.has(textBound)) {
@@ -11235,7 +11703,7 @@ function _renderTextDecorations(state, textBound, styles, baseline, wm, isVertic
     // Full extent of the decoration span across all words on this line.
     var lineStart = lineStartMap.get(textBound);
     var lineEnd = lineEndMap.get(textBound);
-    styles.textDecorationLine.forEach(function (textDecorationLine) {
+    var drawLine = function (textDecorationLine) {
         if (isVertical) {
             var underlineOnLeft = wm === 2 /* WRITING_MODE.VERTICAL_LR */ || wm === 1 /* WRITING_MODE.VERTICAL_RL */;
             var lineX = void 0;
@@ -11274,11 +11742,12 @@ function _renderTextDecorations(state, textBound, styles, baseline, wm, isVertic
                     lineY += underlineOffset;
                     break;
                 case 2 /* TEXT_DECORATION_LINE.OVERLINE */:
-                    lineY = Math.round(textBound.bounds.top + (textBound.bounds.height - baseline) * 0.1);
+                    // Browsers put the overline at the top of the content area.
+                    lineY = Math.round(textBound.bounds.top);
                     break;
                 case 3 /* TEXT_DECORATION_LINE.LINE_THROUGH */:
                 default:
-                    lineY = Math.round(baselineY - baseline * 0.4) + 2;
+                    lineY = lineThroughY(state, textBound.bounds.top, baseline, thickness, fontSizePx);
                     break;
             }
             // Draw the full horizontal span in one call, applying insets at both ends.
@@ -11286,7 +11755,196 @@ function _renderTextDecorations(state, textBound, styles, baseline, wm, isVertic
             var insetW = Math.max(0, lineEnd - lineStart - inset.start - inset.end);
             renderDecorationLine(state, styles.textDecorationStyle, insetX, lineY, insetW, thickness, false, textDecorationLine, lineStart);
         }
-    });
+    };
+    // text-decoration-skip-ink: auto/all interrupt underlines and overlines where
+    // they cross glyph ink. Line-through is never skipped (CSS Text Decoration 4).
+    var segments = (_a = lineSegmentsMap.get(textBound)) !== null && _a !== void 0 ? _a : [textBound];
+    var skipInk = styles.textDecorationSkipInk !== 1 /* TEXT_DECORATION_SKIP_INK.NONE */ &&
+        segments.some(function (segment) { return segment.text.trim().length > 0; });
+    var inkLines = skipInk
+        ? styles.textDecorationLine.filter(function (line) { return line === 1 /* TEXT_DECORATION_LINE.UNDERLINE */ || line === 2 /* TEXT_DECORATION_LINE.OVERLINE */; })
+        : [];
+    styles.textDecorationLine.filter(function (line) { return inkLines.indexOf(line) === -1; }).forEach(drawLine);
+    if (inkLines.length) {
+        // Room around the text box for lines drawn outside of it (under position,
+        // underline-offset, wavy amplitude, double second line).
+        var pad = Math.ceil(thickness * 4 + Math.abs(underlineOffset) + Math.max(3, thickness * 1.5) * 2 + 2);
+        // Gap left on each side of a glyph crossing the line.
+        // Tuned on Chromium: ~3px for a 2px underline.
+        var gap = Math.min(13, thickness + 1);
+        _renderSkipInk(state, segments, styles.letterSpacing, baseline, wm, isVertical, reverse, pad, gap, inkLines, drawLine);
+    }
+}
+/**
+ * Paints decoration lines with `text-decoration-skip-ink` applied.
+ *
+ * Mirrors Chromium: for each line, find the intervals along the line where the
+ * glyph ink crosses the line's band (its full cross extent — both strokes of
+ * `double`, the whole amplitude of `wavy`), widen them by `gap`, and clear the
+ * whole band over those intervals. The cut is straight across the line, not
+ * shaped like the glyph.
+ *
+ *  - `band` — one line at a time in opaque black, to measure its cross extent.
+ *  - `ink`  — the text glyphs, read once.
+ *
+ * The line itself is then drawn straight onto the target context, clipped to
+ * the line area minus the cut intervals (even-odd). Drawing it on an offscreen
+ * and blitting it back was unreliable in WebKit 26 (the blit of a canvas just
+ * modified by clearRect was sometimes lost), and the clip also avoids a resample.
+ *
+ * The offscreens only cover the line area, aligned on the device pixel grid.
+ */
+function _renderSkipInk(state, segments, letterSpacing, baseline, wm, isVertical, reverse, pad, gap, lines, drawLine) {
+    var scale = state.options.scale;
+    var ox = state.options.x;
+    var oy = state.options.y;
+    var minX = Infinity;
+    var minY = Infinity;
+    var maxX = -Infinity;
+    var maxY = -Infinity;
+    for (var _i = 0, segments_1 = segments; _i < segments_1.length; _i++) {
+        var bounds = segments_1[_i].bounds;
+        minX = Math.min(minX, bounds.left);
+        minY = Math.min(minY, bounds.top);
+        maxX = Math.max(maxX, bounds.left + bounds.width);
+        maxY = Math.max(maxY, bounds.top + bounds.height);
+    }
+    // Snap the region to device pixels so the blit does not resample the line.
+    var rx = ox + Math.floor((minX - pad - ox) * scale) / scale;
+    var ry = oy + Math.floor((minY - pad - oy) * scale) / scale;
+    var pw = Math.ceil((maxX + pad - rx) * scale);
+    var ph = Math.ceil((maxY + pad - ry) * scale);
+    if (!isFinite(pw) || !isFinite(ph) || pw <= 0 || ph <= 0) {
+        lines.forEach(drawLine);
+        return;
+    }
+    var mainCtx = state.ctx;
+    var prepare = function (canvas) {
+        // No `willReadFrequently` on pooled canvases (blank blits observed in WebKit 26).
+        var ctx = canvas.getContext('2d');
+        ctx.setTransform(scale, 0, 0, scale, -rx * scale, -ry * scale);
+        ctx.font = mainCtx.font;
+        ctx.direction = mainCtx.direction;
+        ctx.textAlign = mainCtx.textAlign;
+        ctx.textBaseline = mainCtx.textBaseline;
+        return ctx;
+    };
+    var band = state.canvasPool.acquire(pw, ph);
+    var ink = state.canvasPool.acquire(pw, ph);
+    var bandCtx = prepare(band);
+    var inkCtx = prepare(ink);
+    // Device-pixel axes: `along` runs with the line, `across` perpendicular to it.
+    var alongSize = isVertical ? ph : pw;
+    var acrossSize = isVertical ? pw : ph;
+    var alphaAt = function (data, along, across) {
+        return data[((isVertical ? along * pw + across : across * pw + along) << 2) + 3];
+    };
+    // Ignore the faint anti-aliasing fringe of glyphs.
+    var INK_THRESHOLD = 64;
+    try {
+        // Glyph ink.
+        inkCtx.fillStyle = '#000';
+        state.ctx = inkCtx;
+        for (var _a = 0, segments_2 = segments; _a < segments_2.length; _a++) {
+            var segment = segments_2[_a];
+            if (segment.text.trim().length) {
+                renderTextWithLetterSpacing(state, segment, letterSpacing, baseline, wm, false, reverse);
+            }
+        }
+        state.ctx = mainCtx;
+        var inkData = inkCtx.getImageData(0, 0, pw, ph).data;
+        var reach_1 = Math.max(1, Math.round(gap * scale));
+        var _loop_1 = function (line) {
+            // Cross extent of this line's band.
+            bandCtx.setTransform(1, 0, 0, 1, 0, 0);
+            bandCtx.clearRect(0, 0, pw, ph);
+            bandCtx.setTransform(scale, 0, 0, scale, -rx * scale, -ry * scale);
+            bandCtx.fillStyle = '#000';
+            state.ctx = bandCtx;
+            drawLine(line);
+            state.ctx = mainCtx;
+            var bandData = bandCtx.getImageData(0, 0, pw, ph).data;
+            var lo = acrossSize;
+            var hi = -1;
+            for (var c = 0; c < acrossSize; c++) {
+                for (var a = 0; a < alongSize; a++) {
+                    // Any coverage counts, so the cut also removes the line's AA edges.
+                    if (alphaAt(bandData, a, c) > 0) {
+                        lo = Math.min(lo, c);
+                        hi = Math.max(hi, c);
+                        break;
+                    }
+                }
+            }
+            if (hi < lo) {
+                drawLine(line);
+                return "continue";
+            }
+            // Intervals along the line where ink crosses the band, widened by
+            // `reach` and merged when they overlap (required by the even-odd clip).
+            var cuts = [];
+            var start = -1;
+            var cut = function (from, to) {
+                var a0 = Math.max(0, from - reach_1);
+                var a1 = Math.min(alongSize, to + reach_1);
+                var last = cuts[cuts.length - 1];
+                if (last && a0 <= last[1]) {
+                    last[1] = Math.max(last[1], a1);
+                }
+                else {
+                    cuts.push([a0, a1]);
+                }
+            };
+            for (var a = 0; a <= alongSize; a++) {
+                var hit = false;
+                if (a < alongSize) {
+                    for (var c = lo; c <= hi; c++) {
+                        if (alphaAt(inkData, a, c) >= INK_THRESHOLD) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                if (hit && start < 0) {
+                    start = a;
+                }
+                else if (!hit && start >= 0) {
+                    cut(start, a);
+                    start = -1;
+                }
+            }
+            if (!cuts.length) {
+                drawLine(line);
+                return "continue";
+            }
+            // Clip: whole region minus each cut (over the band's cross extent),
+            // expressed in the target's user space (offscreen px → CSS px).
+            mainCtx.save();
+            mainCtx.beginPath();
+            mainCtx.rect(rx, ry, pw / scale, ph / scale);
+            for (var _c = 0, cuts_1 = cuts; _c < cuts_1.length; _c++) {
+                var _d = cuts_1[_c], a0 = _d[0], a1 = _d[1];
+                if (isVertical) {
+                    mainCtx.rect(rx + lo / scale, ry + a0 / scale, (hi - lo + 1) / scale, (a1 - a0) / scale);
+                }
+                else {
+                    mainCtx.rect(rx + a0 / scale, ry + lo / scale, (a1 - a0) / scale, (hi - lo + 1) / scale);
+                }
+            }
+            mainCtx.clip('evenodd');
+            drawLine(line);
+            mainCtx.restore();
+        };
+        for (var _b = 0, lines_1 = lines; _b < lines_1.length; _b++) {
+            var line = lines_1[_b];
+            _loop_1(line);
+        }
+    }
+    finally {
+        state.ctx = mainCtx;
+        state.canvasPool.release(ink);
+        state.canvasPool.release(band);
+    }
 }
 // ---------------------------------------------------------------------------
 // text-emphasis rendering
@@ -12580,15 +13238,15 @@ function renderDashedDottedBorder(state, color, width, side, curvePoints, style)
 function renderBackdropFilter(state, paint) {
     // Collect the filter string from the BackdropFilterEffect on this element only
     // (not inherited ancestors — backdrop-filter is not inherited).
-    var filterString = '';
+    var filterList = [];
     for (var _i = 0, _a = paint.effects; _i < _a.length; _i++) {
         var effect = _a[_i];
         if (isBackdropFilterEffect(effect)) {
-            filterString = buildFilterString(effect.filter);
+            filterList = effect.filter;
             break;
         }
     }
-    if (!filterString) {
+    if (!filterList.length) {
         return;
     }
     var ctx = state.ctx;
@@ -12624,9 +13282,7 @@ function renderBackdropFilter(state, paint) {
     offCtx.drawImage(state.canvas, srcX, srcY, srcW, srcH, 0, 0, srcW, srcH);
     // Step 2 — Apply the CSS filter to the captured region.
     var filtered = state.canvasPool.acquire(srcW, srcH);
-    var filteredCtx = filtered.getContext('2d');
-    filteredCtx.filter = filterString;
-    filteredCtx.drawImage(offscreen, 0, 0);
+    applyCanvasFilters(state.canvasPool, offscreen, filtered, filterList);
     state.canvasPool.release(offscreen);
     // Step 3 — Paint the filtered region back, clipped to the padding-box shape.
     ctx.save();
@@ -12862,19 +13518,20 @@ function _renderBoxShadows(state, paint) {
         });
         if (shadow.inset) {
             canvasPath(state, borderBoxArea);
-            state.ctx.clip();
-            canvasMask(state, shadowPaintingArea);
         }
         else {
             canvasMask(state, borderBoxArea);
-            state.ctx.clip();
-            canvasPath(state, shadowPaintingArea);
         }
-        state.ctx.fillStyle = asString(shadow.color);
-        if (shadow.blur.number) {
-            state.ctx.filter = "blur(".concat(shadow.blur.number / 2, "px)");
-        }
-        state.ctx.fill();
+        state.ctx.clip();
+        // fillBlurred falls back to canvas shadows where ctx.filter is a no-op (WebKit).
+        fillBlurred(state.ctx, shadow.blur.number / 2, shadow.color, function (deviceShift) {
+            if (shadow.inset) {
+                canvasMask(state, shadowPaintingArea, deviceShift);
+            }
+            else {
+                canvasPath(state, shadowPaintingArea);
+            }
+        });
         state.ctx.restore();
     });
 }
@@ -14978,21 +15635,19 @@ var CanvasRenderer = /** @class */ (function (_super) {
         });
     };
     /**
-     * Returns the ctx.filter string if the stacking context has filter effects,
+     * Returns the combined filter list if the stacking context has filter effects,
      * or null if there are none. Offscreen rendering is needed because ctx.filter
      * interacts badly with ctx.clip().
      */
     CanvasRenderer.prototype._getOffscreenFilters = function (stack) {
-        var filterStrings = [];
+        var filters = [];
         for (var _i = 0, _a = stack.element.effects; _i < _a.length; _i++) {
             var effect = _a[_i];
             if (isFilterEffect(effect)) {
-                var s = buildFilterString(effect.filter);
-                if (s)
-                    filterStrings.push(s);
+                filters.push.apply(filters, effect.filter);
             }
         }
-        return filterStrings.length > 0 ? filterStrings.join(' ') : null;
+        return filters.length > 0 ? filters : null;
     };
     /**
      * Renders a stacking context into an offscreen canvas, then composites it
@@ -15009,7 +15664,7 @@ var CanvasRenderer = /** @class */ (function (_super) {
      */
     CanvasRenderer.prototype._renderStackOffscreen = function (stack_1, filterString_1, rootOpacity_1) {
         return __awaiter(this, arguments, void 0, function (stack, filterString, rootOpacity, needsMask) {
-            var mainCanvas, mainCtx, savedActiveEffects, offscreen, offCtx, ancestorClips, activeCount, i, filtered, filteredCtx, postFilter, _i, ancestorClips_1, clip;
+            var mainCanvas, mainCtx, savedActiveEffects, offscreen, offCtx, ancestorClips, activeCount, i, filtered, postFilter, _i, ancestorClips_1, clip;
             var _a;
             var _b;
             if (needsMask === void 0) { needsMask = false; }
@@ -15061,10 +15716,8 @@ var CanvasRenderer = /** @class */ (function (_super) {
                         filtered = null;
                         if (filterString) {
                             filtered = this.state.canvasPool.acquire(offscreen.width, offscreen.height);
-                            filteredCtx = filtered.getContext('2d');
-                            filteredCtx.filter = filterString;
-                            filteredCtx.drawImage(offscreen, 0, 0);
-                            filteredCtx.filter = 'none';
+                            // Falls back to a software implementation where ctx.filter is a no-op (WebKit).
+                            applyCanvasFilters(this.state.canvasPool, offscreen, filtered, filterString);
                         }
                         postFilter = filtered !== null && filtered !== void 0 ? filtered : offscreen;
                         if (!needsMask) return [3 /*break*/, 6];
