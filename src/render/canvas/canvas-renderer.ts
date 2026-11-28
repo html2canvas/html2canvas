@@ -359,7 +359,7 @@ export class CanvasRenderer extends Renderer {
         if (filterString) {
             filtered = this.state.canvasPool.acquire(offscreen.width, offscreen.height);
             // Falls back to a software implementation where ctx.filter is a no-op (WebKit).
-            applyCanvasFilters(this.state.canvasPool, offscreen, filtered, filterString);
+            applyCanvasFilters(this.state.canvasPool, offscreen, filtered, filterString, this.options.scale);
         }
 
         // Step 2 — Apply mask on the post-filter surface (in-place mutation).

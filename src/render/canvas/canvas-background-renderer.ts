@@ -1468,7 +1468,7 @@ export function renderBackdropFilter(state: CanvasRenderState, paint: ElementPai
 
     // Step 2 — Apply the CSS filter to the captured region.
     const filtered = state.canvasPool.acquire(srcW, srcH);
-    applyCanvasFilters(state.canvasPool, offscreen, filtered, filterList);
+    applyCanvasFilters(state.canvasPool, offscreen, filtered, filterList, scale);
     state.canvasPool.release(offscreen);
 
     // Step 3 — Paint the filtered region back, clipped to the padding-box shape.
