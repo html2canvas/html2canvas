@@ -19,6 +19,46 @@ import { TextContainer } from './text-container';
 
 const LIST_OWNERS = ['OL', 'UL', 'MENU'];
 
+/**
+ * text-decoration is not inherited, but it is propagated visually to in-flow
+ * descendants: `<span style="text-decoration: line-through"><b>text</b></span>`
+ * strikes the text although the computed style of <b> says `none`.
+ * Walk up the ancestors and apply the nearest decoration to the parent container.
+ * Propagation stops at atomic inlines, floats and absolutely positioned boxes.
+ */
+const inheritAncestorTextDecoration = (context: Context, textNode: Node, parent: ElementContainer): void => {
+    if (parent.styles.textDecorationLine.length) {
+        return;
+    }
+    const view = textNode.ownerDocument?.defaultView;
+    if (!view) {
+        return;
+    }
+    for (let el: Element | null = textNode.parentElement; el; el = el.parentElement) {
+        const cs = view.getComputedStyle(el);
+        const raw = cs.textDecorationLine || cs.textDecoration || '';
+        if (raw && raw !== 'none' && !raw.startsWith('none')) {
+            const decl = new CSSParsedDeclaration(context, cs);
+            if (decl.textDecorationLine.length) {
+                parent.styles.textDecorationLine = decl.textDecorationLine;
+                parent.styles.textDecorationStyle = decl.textDecorationStyle;
+                parent.styles.textDecorationColor = decl.textDecorationColor;
+                parent.styles.textDecorationThickness = decl.textDecorationThickness;
+                return;
+            }
+        }
+        // Decorations do not propagate through these boxes.
+        if (
+            cs.display.startsWith('inline-') ||
+            (cs.cssFloat && cs.cssFloat !== 'none') ||
+            cs.position === 'absolute' ||
+            cs.position === 'fixed'
+        ) {
+            return;
+        }
+    }
+};
+
 const parseNodeTree = (context: Context, node: Node, parent: ElementContainer, root: ElementContainer) => {
     // A <select> renders its own content (dropdown value or list-box rows) via
     // SelectElementContainer + the form renderer. Never descend into its <option>
@@ -50,6 +90,7 @@ const parseNodeTree = (context: Context, node: Node, parent: ElementContainer, r
                 }
                 pNode = pNode.parentElement;
             }
+            inheritAncestorTextDecoration(context, childNode, parent);
             const line = parent.styles.textDecorationLine;
             if (hasUnderline && line) {
                 for (let j = 0; j < line.length; j++) {
