@@ -1,6 +1,7 @@
 import { contains } from '../../core/bitwise';
 import { Context } from '../../core/context';
 import { countStackingContextNodes } from '../../core/progress';
+import { CSSFilterList } from '../../css/property-descriptors/filter';
 import { mixBlendModeToComposite } from '../../css/property-descriptors/mix-blend-mode';
 import { POSITION } from '../../css/property-descriptors/position';
 import { asString } from '../../css/types/color';
@@ -30,6 +31,7 @@ import { FontMetrics } from '../font-metrics';
 import { Renderer } from '../renderer';
 import { ElementPaint, parseStackingContexts, StackingContext } from '../stacking-context';
 import { renderBoxReflect, renderMaskImage, renderNodeBackgroundAndBorders } from './canvas-background-renderer';
+import { applyCanvasFilters } from './canvas-filter';
 import {
     isTextInputElement,
     renderCheckbox,
@@ -42,7 +44,7 @@ import {
     renderTextInputElement,
 } from './canvas-form-renderer';
 import { CanvasPool } from './canvas-pool';
-import { buildFilterString, canvasMask, canvasPath, CanvasRenderState, formatPath } from './canvas-render-state';
+import { canvasMask, canvasPath, CanvasRenderState, formatPath } from './canvas-render-state';
 import { renderTextNode } from './canvas-text-renderer';
 import { isOutsideViewport } from './cull';
 
@@ -257,19 +259,18 @@ export class CanvasRenderer extends Renderer {
     }
 
     /**
-     * Returns the ctx.filter string if the stacking context has filter effects,
+     * Returns the combined filter list if the stacking context has filter effects,
      * or null if there are none. Offscreen rendering is needed because ctx.filter
      * interacts badly with ctx.clip().
      */
-    private _getOffscreenFilters(stack: StackingContext): string | null {
-        const filterStrings: string[] = [];
+    private _getOffscreenFilters(stack: StackingContext): CSSFilterList | null {
+        const filters: CSSFilterList = [];
         for (const effect of stack.element.effects) {
             if (isFilterEffect(effect)) {
-                const s = buildFilterString(effect.filter);
-                if (s) filterStrings.push(s);
+                filters.push(...effect.filter);
             }
         }
-        return filterStrings.length > 0 ? filterStrings.join(' ') : null;
+        return filters.length > 0 ? filters : null;
     }
 
     /**
@@ -287,7 +288,7 @@ export class CanvasRenderer extends Renderer {
      */
     private async _renderStackOffscreen(
         stack: StackingContext,
-        filterString: string | null,
+        filterString: CSSFilterList | null,
         rootOpacity?: OpacityEffect,
         needsMask = false,
     ): Promise<void> {
@@ -357,10 +358,8 @@ export class CanvasRenderer extends Renderer {
         let filtered: HTMLCanvasElement | null = null;
         if (filterString) {
             filtered = this.state.canvasPool.acquire(offscreen.width, offscreen.height);
-            const filteredCtx = filtered.getContext('2d') as CanvasRenderingContext2D;
-            filteredCtx.filter = filterString;
-            filteredCtx.drawImage(offscreen, 0, 0);
-            filteredCtx.filter = 'none';
+            // Falls back to a software implementation where ctx.filter is a no-op (WebKit).
+            applyCanvasFilters(this.state.canvasPool, offscreen, filtered, filterString);
         }
 
         // Step 2 — Apply mask on the post-filter surface (in-place mutation).

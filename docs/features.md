@@ -138,14 +138,16 @@ Below is a list of all the supported CSS properties and values.
 - position
 - right
 - ruby-align (`start`, `center`, `space-around`, `space-between`)
-- ruby-position (`over`, `under`, `inter-character`)
+- ruby-position (`over`, `under`, `inter-character`; the `inter-character` value is only implemented by WebKit)
 - text-align
 - text-decoration
-    - text-decoration-color
-    - text-decoration-line
+    - text-decoration-color (falls back to the text `color`, alpha included)
+    - text-decoration-line (propagated from ancestors to inline descendants, as browsers do)
     - text-decoration-style
-    - text-decoration-thickness
-    - text-decoration-inset
+    - text-decoration-thickness (`auto`/`from-font` scale with the font size: 16px → 1px)
+    - text-decoration-inset (**Firefox only**)
+    - text-decoration-skip-ink (`auto`, `none`, `all`; underlines and overlines are cut straight across where glyphs cross them, line-through is never skipped)
+    - `text-shadow` is also applied to decoration lines
 - text-emphasis
     - text-emphasis-color
     - text-emphasis-style (`none`, `filled`/`open` + `dot`/`circle`/`double-circle`/`triangle`/`sesame`, custom `<string>`)
@@ -237,6 +239,19 @@ Below is a list of all the supported CSS properties and values.
 - `::first-line` — partial: `color`, `font-style` only (properties that do not affect text layout); layout-affecting properties like `font-size`, `font-weight`, `letter-spacing` cannot be supported because TextBounds are measured after the native pseudo is neutralised
 - `::placeholder` — `color`, `opacity`, `font-weight`, `font-style`, `background-color` on `<input>` and `<textarea>` elements when the placeholder text is shown (empty value)
 - `::marker` — `color`, `font-family` on `<li>` elements; overrides the default list marker color/font
+
+### Browser limitations
+
+html2canvas reads the browser's computed styles and draws with its Canvas 2D API, so it is limited by what the browser running it supports.
+
+- **WebKit / Safari**: `ctx.filter` is accepted but has no effect. html2canvas detects it and switches to a fallback for `filter`, `backdrop-filter` and the blur of `box-shadow` / `text-shadow`:
+    - single-colour blurs (`box-shadow`, `text-shadow`, `drop-shadow()`) use canvas shadows, which give the same Gaussian;
+    - `blur()` of coloured content is computed in software;
+    - colour functions (`brightness()`, `contrast()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`, `saturate()`, `sepia()`) are applied per pixel.
+    - The result matches Chromium's native rendering closely, but it is slower: reading pixels back from the GPU costs up to about a second on the first capture of a page.
+- **WebKit / Safari**: `box-decoration-break` is only supported prefixed (`-webkit-box-decoration-break`); html2canvas reads both.
+- **Firefox**: `-webkit-box-reflect` is not supported natively (see the inline-style workaround above).
+- `text-decoration-inset` is currently only implemented by Firefox; the `inter-character` value of `ruby-position` only by WebKit (`over` and `under` work everywhere).
 
 ### Unsupported CSS properties
 

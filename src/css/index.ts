@@ -100,6 +100,7 @@ import { textAlign } from './property-descriptors/text-align';
 import { textDecorationColor } from './property-descriptors/text-decoration-color';
 import { textDecorationInset } from './property-descriptors/text-decoration-inset';
 import { textDecorationLine } from './property-descriptors/text-decoration-line';
+import { textDecorationSkipInk } from './property-descriptors/text-decoration-skip-ink';
 import { textDecorationStyle } from './property-descriptors/text-decoration-style';
 import { textDecorationThickness } from './property-descriptors/text-decoration-thickness';
 import { textEmphasisColor } from './property-descriptors/text-emphasis-color';
@@ -245,6 +246,7 @@ export class CSSParsedDeclaration {
     textDecorationColor: Color;
     textDecorationInset: ReturnType<typeof textDecorationInset.parse>;
     textDecorationLine: ReturnType<typeof textDecorationLine.parse>;
+    textDecorationSkipInk: ReturnType<typeof textDecorationSkipInk.parse>;
     textDecorationStyle: ReturnType<typeof textDecorationStyle.parse>;
     textDecorationThickness: ReturnType<typeof textDecorationThickness.parse>;
     textEmphasisColor: Color;
@@ -397,6 +399,7 @@ export class CSSParsedDeclaration {
             textDecorationLine,
             declaration.textDecorationLine ?? declaration.textDecoration,
         );
+        this.textDecorationSkipInk = parse(context, textDecorationSkipInk, declaration.textDecorationSkipInk);
         this.textDecorationStyle = parse(context, textDecorationStyle, declaration.textDecorationStyle);
         this.textDecorationThickness = parse(context, textDecorationThickness, declaration.textDecorationThickness);
         this.textEmphasisColor = parse(context, textEmphasisColor, declaration.textEmphasisColor);

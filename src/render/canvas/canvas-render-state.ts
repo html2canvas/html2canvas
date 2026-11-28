@@ -112,10 +112,15 @@ export function canvasPath(state: CanvasRenderState, paths: Path[]): void {
     state.ctx.closePath();
 }
 
-export function canvasMask(state: CanvasRenderState, paths: Path[]): void {
+/**
+ * Builds a path covering the whole canvas minus `paths`.
+ * `deviceShift` offsets the canvas rectangle horizontally in device pixels,
+ * for callers drawing in a device-shifted transform (see `fillBlurred`).
+ */
+export function canvasMask(state: CanvasRenderState, paths: Path[], deviceShift = 0): void {
     state.ctx.beginPath();
     state.ctx.save();
-    state.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    state.ctx.setTransform(1, 0, 0, 1, deviceShift, 0);
     state.ctx.moveTo(0, 0);
     state.ctx.lineTo(state.canvas.width, 0);
     state.ctx.lineTo(state.canvas.width, state.canvas.height);
