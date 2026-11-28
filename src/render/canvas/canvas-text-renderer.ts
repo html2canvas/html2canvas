@@ -251,6 +251,36 @@ export function renderTextWithLetterSpacing(
 // ---------------------------------------------------------------------------
 
 /**
+ * Real alphabetic baseline from html2canvas' adjusted one (`bounds.top +
+ * FontMetrics.baseline`), measured against native rendering: 1px above it on
+ * Chromium / WebKit, equal on Firefox.
+ */
+const realBaseline = (state: CanvasRenderState, adjustedBaselineY: number): number =>
+    state.isFirefox ? adjustedBaselineY : adjustedBaselineY - 1;
+
+/**
+ * Default (`auto` / `from-font`) underline of the engine html2canvas runs in:
+ * `thickness` of the line and `offset` of its top below the baseline, in px.
+ * Canvas exposes no underline metrics, so these are fitted on native rendering
+ * (Roboto, DejaVu Serif/Sans, 12–64px, mostly within 1px):
+ *  - Chromium: thickness fs/11, top 0.06em below the baseline (font-independent);
+ *  - WebKit:   thickness ≈ fs/16, top half a thickness below (font-independent);
+ *  - Firefox:  thickness fs/21, top 0.09em below. Firefox uses the font's own
+ *    underline metrics, so this is only an average: fonts with a low underline
+ *    (DejaVu) end up a few px too high.
+ */
+function autoUnderlineMetrics(state: CanvasRenderState, fontSizePx: number): { thickness: number; offset: number } {
+    if (state.isFirefox) {
+        return { thickness: Math.max(1, Math.floor(fontSizePx / 21)), offset: Math.round(fontSizePx * 0.09) };
+    }
+    if (isBlink(state)) {
+        return { thickness: Math.max(1, Math.round(fontSizePx / 11)), offset: Math.round(fontSizePx * 0.06) };
+    }
+    const thickness = Math.max(1, Math.ceil(fontSizePx / 16 - 0.2));
+    return { thickness, offset: Math.max(1, Math.round(thickness / 2)) };
+}
+
+/**
  * Blink engine (Chrome, Edge, Opera…). `state.isChrome` relies on `window.chrome`,
  * which headless Chromium does not define, so the user agent is checked too.
  */
@@ -846,12 +876,11 @@ function _renderTextDecorations(
     state.ctx.fillStyle =
         colorOverride ??
         asString(isTransparent(styles.textDecorationColor) ? styles.color : styles.textDecorationColor);
-    // Resolve line thickness: explicit value, or proportional to the font size
-    // for auto/from-font (16px font => 1px), never below 1px.
+    // Resolve line thickness: explicit value, or the engine's auto/from-font
+    // thickness (proportional to the font size, never below 1px).
+    const autoMetrics = autoUnderlineMetrics(state, fontSizePx);
     const thickness =
-        typeof styles.textDecorationThickness === 'number'
-            ? styles.textDecorationThickness
-            : Math.max(1, Math.round(fontSizePx / 16));
+        typeof styles.textDecorationThickness === 'number' ? styles.textDecorationThickness : autoMetrics.thickness;
     const underlineOffset = styles.textUnderlineOffset ? styles.textUnderlineOffset - 2 : 0;
     const inset = styles.textDecorationInset;
 
@@ -902,7 +931,7 @@ function _renderTextDecorations(
                     if (styles.textUnderlinePosition === TEXT_UNDERLINE_POSITION.UNDER) {
                         lineY = textBound.bounds.top + textBound.bounds.height;
                     } else {
-                        lineY = baselineY + 2;
+                        lineY = Math.round(realBaseline(state, baselineY) + autoMetrics.offset);
                     }
                     lineY += underlineOffset;
                     break;
