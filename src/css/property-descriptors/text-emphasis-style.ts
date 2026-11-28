@@ -18,8 +18,8 @@ import { TokenType } from '../syntax/tokenizer';
  *   none                  → ''
  *   filled dot / dot      → '•'  U+2022
  *   open dot              → '◦'  U+25E6
- *   filled circle / circle→ '•'  (alias of dot)
- *   open circle           → '◦'
+ *   filled circle / circle→ '●'  U+25CF
+ *   open circle           → '○'  U+25CB
  *   filled double-circle  → '◉'  U+25C9
  *   open double-circle    → '◎'  U+25CE
  *   filled triangle/triangle→ '▲' U+25B2
@@ -56,11 +56,13 @@ export const textEmphasisStyle: IPropertyListDescriptor<string> = {
         const key = `${isFilled ? 'filled' : 'open'} ${shape}`;
         switch (key) {
             case 'filled dot':
-            case 'filled circle':
                 return '\u2022'; // •
             case 'open dot':
-            case 'open circle':
                 return '\u25E6'; // ◦
+            case 'filled circle':
+                return '\u25CF'; // ●
+            case 'open circle':
+                return '\u25CB'; // ○
             case 'filled double-circle':
                 return '\u25C9'; // ◉
             case 'open double-circle':

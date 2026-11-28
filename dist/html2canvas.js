@@ -12188,8 +12188,8 @@
      *   none                  → ''
      *   filled dot / dot      → '•'  U+2022
      *   open dot              → '◦'  U+25E6
-     *   filled circle / circle→ '•'  (alias of dot)
-     *   open circle           → '◦'
+     *   filled circle / circle→ '●'  U+25CF
+     *   open circle           → '○'  U+25CB
      *   filled double-circle  → '◉'  U+25C9
      *   open double-circle    → '◎'  U+25CE
      *   filled triangle/triangle→ '▲' U+25B2
@@ -12225,11 +12225,13 @@
             var key = "".concat(isFilled ? 'filled' : 'open', " ").concat(shape);
             switch (key) {
                 case 'filled dot':
-                case 'filled circle':
                     return '\u2022'; // •
                 case 'open dot':
-                case 'open circle':
                     return '\u25E6'; // ◦
+                case 'filled circle':
+                    return '\u25CF'; // ●
+                case 'open circle':
+                    return '\u25CB'; // ○
                 case 'filled double-circle':
                     return '\u25C9'; // ◉
                 case 'open double-circle':
@@ -19267,7 +19269,7 @@
                                 _renderTextFill(state, textBound, activeStyles, activeBaseline, wm, fontSizePx, isVertical, lineStartMap, lineEndMap, isFirstInLine, lineSegmentsMap);
                                 // text-emphasis marks (CJK emphasis dots/shapes above or below glyphs)
                                 if (activeStyles.textEmphasisStyle && textBound.text.trim().length) {
-                                    _renderTextEmphasis(state, textBound, activeStyles, activeBaseline, wm);
+                                    _renderTextEmphasis(state, textBound, activeStyles);
                                 }
                                 // Restore the base font for subsequent segments.
                                 state.ctx.font = font;
@@ -19683,6 +19685,32 @@
     // text-emphasis rendering
     // ---------------------------------------------------------------------------
     /**
+     * Alphabetic baseline of a horizontal emphasis mark, matching the engine
+     * html2canvas runs in. Each engine stacks the mark differently against the
+     * text's content area (`bounds`), but always through the mark's baseline, not
+     * its ink: `•` and `●` share the same baseline. Fitted on native rendering
+     * (Roboto, DejaVu Serif, Latin and CJK, 14–48px, mostly within 1px;
+     * `markSize` = 50% of the font size):
+     *  - WebKit:   the mark's em box touches the content area (font metrics);
+     *  - Firefox:  over → 0.1 × markSize below the content top,
+     *              under → 0.45 × markSize below the content bottom;
+     *  - Chromium: over → on the content top,
+     *              under → 0.7 × markSize below the content bottom.
+     */
+    function emphasisMarkBaseline(state, metrics, markSize, bounds, isOver) {
+        var top = bounds.top;
+        var bottom = bounds.top + bounds.height;
+        if (state.isFirefox) {
+            return isOver ? top + 0.1 * markSize : bottom + 0.45 * markSize;
+        }
+        if (isBlink(state)) {
+            return isOver ? top : bottom + 0.7 * markSize;
+        }
+        var fontAscent = metrics.fontBoundingBoxAscent || markSize * 0.8;
+        var fontDescent = metrics.fontBoundingBoxDescent || markSize * 0.2;
+        return isOver ? top - fontDescent : bottom + fontAscent;
+    }
+    /**
      * Render text-emphasis marks for a single text segment.
      *
      * For each grapheme cluster in the segment, a small emphasis mark (stored in
@@ -19693,7 +19721,7 @@
      * Only horizontal writing modes are supported here; vertical emphasis would
      * need left/right placement and is left as a future enhancement.
      */
-    function _renderTextEmphasis(state, textBound, styles, baseline, wm) {
+    function _renderTextEmphasis(state, textBound, styles) {
         var mark = styles.textEmphasisStyle;
         if (!mark)
             return;
@@ -19720,42 +19748,16 @@
             glyphCenters.push(cursorX + w / 2);
             cursorX += w;
         }
-        // baseline is the offset from bounds.top to the alphabetic baseline (from fontMetrics).
-        // This is the correct reference for mark placement regardless of browser or script —
-        // fontMetrics already applies the browser-specific baselineAdjustment (1 on Firefox, 2 elsewhere).
-        var absoluteBaseline = bounds.top + baseline;
-        // Use the font's ascender height as the reference for mark placement.
-        // Approximate it by measuring 'Í' (tallest Latin cap), then take the max with the
-        // actual text so CJK glyphs that exceed the cap-height are covered.
-        // On Firefox, actualBoundingBoxAscent is over-reported for CJK — clamp to `baseline`.
-        var capAscent = state.ctx.measureText('Í').actualBoundingBoxAscent || fontSizePx * 0.8;
-        var textAscent = state.ctx.measureText(textBound.text.trim() || 'X').actualBoundingBoxAscent || fontSizePx * 0.75;
-        var rawAscent = Math.max(capAscent, textAscent);
-        var glyphAscent = state.isFirefox ? Math.min(rawAscent, baseline) : rawAscent;
-        var glyphDescent = bounds.height - baseline;
         state.ctx.font = markFont;
         state.ctx.fillStyle = asString(emphasisColor);
         state.ctx.textAlign = 'center';
         state.ctx.textBaseline = 'alphabetic';
-        // Measure the mark in its own (smaller) font
-        var markMetrics = state.ctx.measureText(mark);
-        var markAscent = markMetrics.actualBoundingBoxAscent || markSize * 0.8;
-        var isHorizontal = wm === 0 /* WRITING_MODE.HORIZONTAL_TB */ || wm === undefined || wm === 0;
+        // `bounds` is the text's content area (text range rects ignore line-height).
+        // Metrics are measured in the mark font, so a fallback font used for the
+        // mark glyph is taken into account.
+        var markY = emphasisMarkBaseline(state, state.ctx.measureText(mark), markSize, bounds, isOver);
         graphemes.forEach(function (_, i) {
-            var glyphCenterX = glyphCenters[i];
-            var markY;
-            if (isHorizontal) {
-                if (isOver) {
-                    markY = absoluteBaseline - glyphAscent + markAscent / 2;
-                }
-                else {
-                    markY = absoluteBaseline + glyphDescent + markAscent;
-                }
-            }
-            else {
-                markY = absoluteBaseline - glyphAscent + markAscent / 2;
-            }
-            state.ctx.fillText(mark, glyphCenterX, markY);
+            state.ctx.fillText(mark, glyphCenters[i], markY);
         });
         state.ctx.restore();
     }
