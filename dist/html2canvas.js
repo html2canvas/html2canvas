@@ -23526,7 +23526,7 @@
          */
         CanvasRenderer.prototype._renderStackOffscreen = function (stack_1, filterString_1, rootOpacity_1) {
             return __awaiter(this, arguments, void 0, function (stack, filterString, rootOpacity, needsMask) {
-                var mainCanvas, mainCtx, savedActiveEffects, offscreen, offCtx, ancestorClips, activeCount, i, filtered, postFilter, _i, ancestorClips_1, clip;
+                var mainCanvas, mainCtx, savedActiveEffects, offscreen, offCtx, ownEffects, computed, ancestorClips, activeCount, i, filtered, postFilter, _i, ancestorClips_1, clip;
                 var _a;
                 var _b;
                 if (needsMask === void 0) { needsMask = false; }
@@ -23569,7 +23569,13 @@
                             return [7 /*endfinally*/];
                         case 4:
                             (_a = this._activeEffects).push.apply(_a, savedActiveEffects);
-                            ancestorClips = savedActiveEffects.filter(function (effect) { return isClipEffect(effect) || isOverflowClipEffect(effect) || isPath2DClipEffect(effect); });
+                            ownEffects = new Set(stack.element.effects);
+                            computed = __spreadArray(__spreadArray([], stack.element.getEffects(2 /* EffectTarget.BACKGROUND_BORDERS */), true), stack.element.getEffects(4 /* EffectTarget.CONTENT */), true);
+                            ancestorClips = computed.filter(function (effect, index) {
+                                return computed.indexOf(effect) === index &&
+                                    !ownEffects.has(effect) &&
+                                    (isClipEffect(effect) || isOverflowClipEffect(effect) || isPath2DClipEffect(effect));
+                            });
                             activeCount = this._activeEffects.length;
                             for (i = 0; i < activeCount; i++) {
                                 this.state.ctx.restore();
