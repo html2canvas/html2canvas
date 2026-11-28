@@ -35,7 +35,12 @@ import { calculateObjectFitBounds } from '../object-fit';
 import { ElementPaint } from '../stacking-context';
 import { Vector } from '../vector';
 import { CanvasRenderState, canvasPath, getLinearGradientCanvas, resolveImageSmoothing } from './canvas-render-state';
-import { createFontStyle, drawTextWithLetterSpacing, renderTextWithLetterSpacing } from './canvas-text-renderer';
+import {
+    createFontStyle,
+    drawFromContentBottom,
+    drawTextWithLetterSpacing,
+    renderTextWithLetterSpacing,
+} from './canvas-text-renderer';
 
 // ---------------------------------------------------------------------------
 // Replaced elements (img, canvas, svg, iframe handled separately in orchestrator)
@@ -871,16 +876,30 @@ function _renderHorizontalListMarker(
         markerY = useIdeographic ? lineTop + lineHeight - leading / 2 : lineTop + baseline;
     }
 
-    state.ctx.textBaseline = useIdeographic ? 'ideographic' : 'alphabetic';
+    // Same "draw from the content bottom" rule as the text it sits next to.
+    const draw = (x: number): void => {
+        if (useIdeographic) {
+            drawFromContentBottom(
+                state.ctx,
+                (t, dx, dy) => state.ctx.fillText(t, dx, dy),
+                paint.listValue!,
+                x,
+                markerY,
+            );
+        } else {
+            state.ctx.textBaseline = 'alphabetic';
+            state.ctx.fillText(paint.listValue!, x, markerY);
+        }
+    };
 
     if (container.styles.listStylePosition === LIST_STYLE_POSITION.INSIDE) {
         // Inside markers are drawn at the start of the content area, left-aligned
         const paddingLeft = getAbsoluteValue(container.styles.paddingLeft, container.bounds.width);
         state.ctx.textAlign = 'left';
-        state.ctx.fillText(paint.listValue!, container.bounds.left + paddingLeft, markerY);
+        draw(container.bounds.left + paddingLeft);
     } else {
         // Outside markers are drawn to the left of the content area, right-aligned
         state.ctx.textAlign = 'right';
-        state.ctx.fillText(paint.listValue!, container.bounds.left, markerY);
+        draw(container.bounds.left);
     }
 }
