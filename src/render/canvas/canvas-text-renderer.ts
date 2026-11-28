@@ -311,7 +311,7 @@ function lineThroughY(
     // to the measured baseline (see CanvasRenderer), remove it for the real one.
     const baseline = top + adjustedBaseline - 2;
     if (isBlink(state)) {
-        return Math.round(baseline - 0.3 * fontSizePx - thickness / 2);
+        return Math.round(baseline - 0.3 * fontSizePx - thickness / 2 + 0.5);
     }
     return Math.round(baseline - 0.27 * fontSizePx - thickness / 2) + 1;
 }
@@ -879,8 +879,16 @@ function _renderTextDecorations(
     // Resolve line thickness: explicit value, or the engine's auto/from-font
     // thickness (proportional to the font size, never below 1px).
     const autoMetrics = autoUnderlineMetrics(state, fontSizePx);
-    const thickness =
-        typeof styles.textDecorationThickness === 'number' ? styles.textDecorationThickness : autoMetrics.thickness;
+    const explicitThickness =
+        typeof styles.textDecorationThickness === 'number' ? styles.textDecorationThickness : null;
+    const thickness = explicitThickness ?? autoMetrics.thickness;
+    // Firefox draws line-through with the font's strikeout size, which differs
+    // from its underline thickness (fitted on native rendering: fs / 20).
+    const lineThickness = (line: TEXT_DECORATION_LINE): number =>
+        explicitThickness ??
+        (line === TEXT_DECORATION_LINE.LINE_THROUGH && state.isFirefox
+            ? Math.max(1, Math.round(fontSizePx / 20))
+            : autoMetrics.thickness);
     const underlineOffset = styles.textUnderlineOffset ? styles.textUnderlineOffset - 2 : 0;
     const inset = styles.textDecorationInset;
 
@@ -889,6 +897,7 @@ function _renderTextDecorations(
     const lineEnd = lineEndMap.get(textBound)!;
 
     const drawLine = (textDecorationLine: TEXT_DECORATION_LINE): void => {
+        const thickness = lineThickness(textDecorationLine);
         if (isVertical) {
             const underlineOnLeft = wm === WRITING_MODE.VERTICAL_LR || wm === WRITING_MODE.VERTICAL_RL;
             let lineX: number;
