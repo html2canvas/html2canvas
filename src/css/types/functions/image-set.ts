@@ -20,7 +20,7 @@
 import { Context } from '../../../core/context';
 import { CSSValue, parseFunctionArgs } from '../../syntax/parser';
 import { TokenType } from '../../syntax/tokenizer';
-import { CSSImageType, CSSURLImage, ICSSImage, image as imageParse } from '../image';
+import { CSSImageType, CSSURLImage, ICSSImage } from '../image';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -114,21 +114,23 @@ export const imageSet = (context: Context, args: CSSValue[]): ICSSImage => {
                 const urlImage: CSSURLImage = { url, type: CSSImageType.URL };
                 context.cache.addImage(url);
                 bestImage = urlImage;
+            } else if (imageToken.type === TokenType.URL_TOKEN) {
+                // url("…") token
+                const url = (imageToken as { value: string }).value;
+                const urlImage: CSSURLImage = { url, type: CSSImageType.URL };
+                context.cache.addImage(url);
+                bestImage = urlImage;
             } else {
-                try {
-                    bestImage = imageParse.parse(context, imageToken);
-                } catch {
-                    // url() FUNCTION inside image-set: extract inner URL/string token
-                    const fn = imageToken as { values?: CSSValue[] };
-                    const inner = (fn.values ?? []).find(
-                        t => t.type === TokenType.STRING_TOKEN || t.type === TokenType.URL_TOKEN,
-                    );
-                    if (inner) {
-                        const url = (inner as { value: string }).value;
-                        const urlImage: CSSURLImage = { url, type: CSSImageType.URL };
-                        context.cache.addImage(url);
-                        bestImage = urlImage;
-                    }
+                // url() FUNCTION inside image-set: extract inner URL/string token
+                const fn = imageToken as { values?: CSSValue[] };
+                const inner = (fn.values ?? []).find(
+                    t => t.type === TokenType.STRING_TOKEN || t.type === TokenType.URL_TOKEN,
+                );
+                if (inner) {
+                    const url = (inner as { value: string }).value;
+                    const urlImage: CSSURLImage = { url, type: CSSImageType.URL };
+                    context.cache.addImage(url);
+                    bestImage = urlImage;
                 }
             }
         }

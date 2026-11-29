@@ -1,7 +1,6 @@
-import { ElementContainer } from '../element-container';
-import { parseTree } from '../node-parser';
-import { Color, parseColor, COLORS, isTransparent } from '../../css/types/color';
 import { Context } from '../../core/context';
+import { Color, COLORS, isTransparent, parseColor } from '../../css/types/color';
+import { ElementContainer } from '../element-container';
 
 export class IFrameElementContainer extends ElementContainer {
     src: string;
@@ -10,7 +9,11 @@ export class IFrameElementContainer extends ElementContainer {
     tree?: ElementContainer;
     backgroundColor: Color;
 
-    constructor(context: Context, iframe: HTMLIFrameElement) {
+    constructor(
+        context: Context,
+        iframe: HTMLIFrameElement,
+        parseTree: (context: Context, element: HTMLElement) => ElementContainer,
+    ) {
         super(context, iframe);
         this.src = iframe.src;
         this.width = parseInt(iframe.width, 10) || iframe.offsetWidth || 0;

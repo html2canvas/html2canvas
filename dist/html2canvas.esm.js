@@ -98,7 +98,19 @@ typeof SuppressedError === "function" ? SuppressedError : function (error, suppr
     return e.name = "SuppressedError", e.error = error, e.suppressed = suppressed, e;
 };
 
-var contains = function (bit, value) { return (bit & value) !== 0; };
+/**
+ * DOM type-guard helpers shared between node-parser.ts and element-container.ts.
+ * Extracted here to break the circular dependency between those two modules.
+ */
+var isHTMLElementNode = function (node) {
+    return node.nodeType === Node.ELEMENT_NODE &&
+        typeof node.style !== 'undefined' &&
+        !isSVGElementNode(node);
+};
+var isSVGElementNode = function (element) {
+    return typeof element.className === 'object';
+};
+var isSVGForeignObjectElement = function (node) { return node.tagName === 'foreignObject'; };
 
 /**
  * Returns the string corresponding to a Unicode code point.
@@ -117,6 +129,708 @@ var fromCodePoint = function () {
  * Replaces `toCodePoints` from css-line-break.
  */
 var toCodePoints = function (str) { return Array.from(str, function (c) { return c.codePointAt(0); }); };
+
+var testRangeBounds = function (document) {
+    var TEST_HEIGHT = 123;
+    if (document.createRange) {
+        var range = document.createRange();
+        if (range.getBoundingClientRect) {
+            var testElement = document.createElement('boundtest');
+            testElement.style.height = "".concat(TEST_HEIGHT, "px");
+            testElement.style.display = 'block';
+            document.body.appendChild(testElement);
+            range.selectNode(testElement);
+            var rangeBounds = range.getBoundingClientRect();
+            var rangeHeight = Math.round(rangeBounds.height);
+            document.body.removeChild(testElement);
+            if (rangeHeight === TEST_HEIGHT) {
+                return true;
+            }
+        }
+    }
+    return false;
+};
+var testIOSLineBreak = function (document) {
+    var testElement = document.createElement('boundtest');
+    testElement.style.width = '50px';
+    testElement.style.display = 'block';
+    testElement.style.fontSize = '12px';
+    testElement.style.letterSpacing = '0px';
+    testElement.style.wordSpacing = '0px';
+    document.body.appendChild(testElement);
+    var range = document.createRange();
+    testElement.innerHTML = typeof ''.repeat === 'function' ? '&#128104;'.repeat(10) : '';
+    var node = testElement.firstChild;
+    var textList = toCodePoints(node.data).map(function (i) { return fromCodePoint(i); });
+    var offset = 0;
+    var prev = {};
+    // ios 13 does not handle range getBoundingClientRect line changes correctly #2177
+    var supports = textList.every(function (text, i) {
+        range.setStart(node, offset);
+        range.setEnd(node, offset + text.length);
+        var rect = range.getBoundingClientRect();
+        offset += text.length;
+        var boundAhead = rect.x > prev.x || rect.y > prev.y;
+        prev = rect;
+        if (i === 0) {
+            return true;
+        }
+        return boundAhead;
+    });
+    document.body.removeChild(testElement);
+    return supports;
+};
+var testCORS = function () { return typeof new Image().crossOrigin !== 'undefined'; };
+var testResponseType = function () { return typeof new XMLHttpRequest().responseType === 'string'; };
+var testSVG = function (document) {
+    var img = new Image();
+    var canvas = document.createElement('canvas');
+    var ctx = canvas.getContext('2d');
+    if (!ctx) {
+        return false;
+    }
+    img.src = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'></svg>";
+    try {
+        ctx.drawImage(img, 0, 0);
+        canvas.toDataURL();
+    }
+    catch (e) {
+        return false;
+    }
+    return true;
+};
+var isGreenPixel = function (data) {
+    return data[0] === 0 && data[1] === 255 && data[2] === 0 && data[3] === 255;
+};
+var testForeignObject = function (document) {
+    var canvas = document.createElement('canvas');
+    var size = 100;
+    canvas.width = size;
+    canvas.height = size;
+    var ctx = canvas.getContext('2d');
+    if (!ctx) {
+        return Promise.reject(false);
+    }
+    ctx.fillStyle = 'rgb(0, 255, 0)';
+    ctx.fillRect(0, 0, size, size);
+    var img = new Image();
+    var greenImageSrc = canvas.toDataURL();
+    img.src = greenImageSrc;
+    var svg = createForeignObjectSVG(size, size, 0, 0, img);
+    ctx.fillStyle = 'red';
+    ctx.fillRect(0, 0, size, size);
+    return loadSerializedSVG(svg)
+        .then(function (img) {
+        ctx.drawImage(img, 0, 0);
+        var data = ctx.getImageData(0, 0, size, size).data;
+        ctx.fillStyle = 'red';
+        ctx.fillRect(0, 0, size, size);
+        var node = document.createElement('div');
+        node.style.backgroundImage = "url(".concat(greenImageSrc, ")");
+        node.style.height = "".concat(size, "px");
+        // Firefox 55 does not render inline <img /> tags
+        return isGreenPixel(data)
+            ? loadSerializedSVG(createForeignObjectSVG(size, size, 0, 0, node))
+            : Promise.reject(false);
+    })
+        .then(function (img) {
+        ctx.drawImage(img, 0, 0);
+        // Edge does not render background-images
+        return isGreenPixel(ctx.getImageData(0, 0, size, size).data);
+    })
+        .catch(function () { return false; });
+};
+var createForeignObjectSVG = function (width, height, x, y, node) {
+    var xmlns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(xmlns, 'svg');
+    var foreignObject = document.createElementNS(xmlns, 'foreignObject');
+    svg.setAttributeNS(null, 'width', width.toString());
+    svg.setAttributeNS(null, 'height', height.toString());
+    foreignObject.setAttributeNS(null, 'width', '100%');
+    foreignObject.setAttributeNS(null, 'height', '100%');
+    foreignObject.setAttributeNS(null, 'x', x.toString());
+    foreignObject.setAttributeNS(null, 'y', y.toString());
+    foreignObject.setAttributeNS(null, 'externalResourcesRequired', 'true');
+    svg.appendChild(foreignObject);
+    foreignObject.appendChild(node);
+    return svg;
+};
+var serializeSvg = function (svg, encoding) {
+    if (encoding === void 0) { encoding = ''; }
+    var svgPrefix = 'data:image/svg+xml';
+    var selializedSvg = new XMLSerializer().serializeToString(svg);
+    var encodedSvg = encoding === 'base64' ? btoa(selializedSvg) : encodeURIComponent(selializedSvg);
+    return "".concat(svgPrefix).concat(encoding && ";".concat(encoding), ",").concat(encodedSvg);
+};
+var INLINE_BASE64$1 = /^data:image\/.*;base64,/i;
+var deserializeSvg = function (svg) {
+    var _a = svg.split(','), inlinedSvg = _a[1];
+    var encodedSvg = INLINE_BASE64$1.test(svg) ? atob(inlinedSvg) : decodeURIComponent(inlinedSvg);
+    var domParser = new DOMParser();
+    var document = domParser.parseFromString(encodedSvg, 'image/svg+xml');
+    var parserError = document.querySelector('parsererror');
+    if (parserError) {
+        // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+        // @ts-ignore: Expected 0-1 arguments, but got 2.
+        throw new Error('Deserialisation failed', { cause: parserError });
+    }
+    var documentElement = document.documentElement;
+    var firstSvgChild = documentElement.firstElementChild;
+    return firstSvgChild && isSVGForeignObjectElement(firstSvgChild)
+        ? documentElement
+        : documentElement;
+};
+var loadSerializedSVG = function (svg) {
+    return new Promise(function (resolve, reject) {
+        var img = new Image();
+        img.onload = function () { return resolve(img); };
+        img.onerror = reject;
+        img.src = serializeSvg(svg, 'charset=utf-8');
+    });
+};
+var FEATURES = {
+    get SUPPORT_RANGE_BOUNDS() {
+        var value = testRangeBounds(document);
+        Object.defineProperty(FEATURES, 'SUPPORT_RANGE_BOUNDS', { value: value });
+        return value;
+    },
+    get SUPPORT_WORD_BREAKING() {
+        var value = FEATURES.SUPPORT_RANGE_BOUNDS && testIOSLineBreak(document);
+        Object.defineProperty(FEATURES, 'SUPPORT_WORD_BREAKING', { value: value });
+        return value;
+    },
+    get SUPPORT_SVG_DRAWING() {
+        var value = testSVG(document);
+        Object.defineProperty(FEATURES, 'SUPPORT_SVG_DRAWING', { value: value });
+        return value;
+    },
+    get SUPPORT_FOREIGNOBJECT_DRAWING() {
+        var value = typeof Array.from === 'function' && typeof window.fetch === 'function'
+            ? testForeignObject(document)
+            : Promise.resolve(false);
+        Object.defineProperty(FEATURES, 'SUPPORT_FOREIGNOBJECT_DRAWING', { value: value });
+        return value;
+    },
+    get SUPPORT_CORS_IMAGES() {
+        var value = testCORS();
+        Object.defineProperty(FEATURES, 'SUPPORT_CORS_IMAGES', { value: value });
+        return value;
+    },
+    get SUPPORT_RESPONSE_TYPE() {
+        var value = testResponseType();
+        Object.defineProperty(FEATURES, 'SUPPORT_RESPONSE_TYPE', { value: value });
+        return value;
+    },
+    get SUPPORT_CORS_XHR() {
+        var value = 'withCredentials' in new XMLHttpRequest();
+        Object.defineProperty(FEATURES, 'SUPPORT_CORS_XHR', { value: value });
+        return value;
+    },
+    get SUPPORT_NATIVE_TEXT_SEGMENTATION() {
+        var value = !!(typeof Intl !== 'undefined' && Intl.Segmenter);
+        Object.defineProperty(FEATURES, 'SUPPORT_NATIVE_TEXT_SEGMENTATION', { value: value });
+        return value;
+    },
+};
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+var cache = {};
+var CacheStorage = /** @class */ (function () {
+    function CacheStorage() {
+    }
+    CacheStorage.getOrigin = function (url) {
+        var link = CacheStorage._link;
+        if (!link) {
+            return 'about:blank';
+        }
+        link.href = url;
+        link.href = link.href; // IE9, LOL! - http://jsfiddle.net/niklasvh/2e48b/
+        return link.protocol + link.hostname + link.port;
+    };
+    CacheStorage.isSameOrigin = function (src) {
+        return CacheStorage.getOrigin(src) === CacheStorage._origin;
+    };
+    CacheStorage.setContext = function (window) {
+        CacheStorage._link = window.document.createElement('a');
+        CacheStorage._origin = CacheStorage.getOrigin(window.location.href);
+    };
+    CacheStorage._origin = 'about:blank';
+    return CacheStorage;
+}());
+/**
+ * Insertion/access order of keys in `cache`, oldest first. Kept in sync with
+ * `cache` so that LRU eviction can drop the least-recently-used entry.
+ */
+var cacheOrder = [];
+var removeFromOrder = function (key) {
+    var i = cacheOrder.indexOf(key);
+    if (i !== -1) {
+        cacheOrder.splice(i, 1);
+    }
+};
+// Mark `key` as most-recently-used (moves it to the end of the order list).
+var touchOrder = function (key) {
+    removeFromOrder(key);
+    cacheOrder.push(key);
+};
+var Cache = /** @class */ (function () {
+    function Cache(context, _options) {
+        this.context = context;
+        this._options = _options;
+    }
+    Cache.prototype.deleteImage = function (src) {
+        if (this.has(src)) {
+            delete cache[src];
+            removeFromOrder(src);
+            return true;
+        }
+        return false;
+    };
+    /**
+     * Removes every entry from the (module-level, shared) image cache.
+     *
+     * Because the cache is global and persists across `html2canvas()` calls, it
+     * grows without bound in long-lived applications (e.g. SPAs) that capture
+     * many screenshots. Call this to reclaim the memory held by cached images.
+     *
+     * Note: the cache is shared, so clearing it affects any other in-flight or
+     * subsequent render that relies on the same entries. Only clear when no
+     * other capture depends on the cached resources.
+     *
+     * @returns the number of entries removed.
+     */
+    Cache.prototype.clear = function () {
+        var keys = Object.keys(cache);
+        for (var _i = 0, keys_1 = keys; _i < keys_1.length; _i++) {
+            var key = keys_1[_i];
+            delete cache[key];
+        }
+        cacheOrder.length = 0;
+        return keys.length;
+    };
+    Cache.prototype.addImage = function (src) {
+        if (this.has(src))
+            return true;
+        if (isBlobImage(src) || isRenderable(src)) {
+            (cache[src] = this.loadImage(src)).catch(function () {
+                // prevent unhandled rejection
+            });
+            touchOrder(src);
+            this._evictIfNeeded();
+            return true;
+        }
+        return false;
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    Cache.prototype.match = function (src) {
+        // Accessing an entry marks it as recently used for LRU purposes.
+        if (src in cache) {
+            touchOrder(src);
+        }
+        return cache[src];
+    };
+    /**
+     * Evicts least-recently-used entries while the cache exceeds maxCacheSize.
+     * No-op when maxCacheSize is undefined or <= 0 (unbounded cache).
+     */
+    Cache.prototype._evictIfNeeded = function () {
+        var max = this._options.maxCacheSize;
+        if (!max || max <= 0) {
+            return;
+        }
+        while (cacheOrder.length > max) {
+            var oldest = cacheOrder.shift();
+            if (oldest !== undefined) {
+                delete cache[oldest];
+            }
+        }
+    };
+    Cache.prototype.isSameOrigin = function (src) {
+        // Allow callers to override the same-origin decision per URL. When the
+        // custom function returns undefined, fall back to the default check.
+        var override = this._options.isResourceSameOrigin;
+        if (override) {
+            var result = override(src);
+            if (typeof result === 'boolean') {
+                return result;
+            }
+        }
+        return CacheStorage.isSameOrigin(src);
+    };
+    Cache.prototype.loadImage = function (key) {
+        return __awaiter(this, void 0, void 0, function () {
+            var resolved_1, isExtensionImage, isSameOrigin, useCORS, useProxy, src;
+            var _this = this;
+            return __generator(this, function (_a) {
+                switch (_a.label) {
+                    case 0:
+                        if (!this._options.imageResolver) return [3 /*break*/, 3];
+                        return [4 /*yield*/, this._options.imageResolver(key)];
+                    case 1:
+                        resolved_1 = _a.sent();
+                        if (!(resolved_1 != null)) return [3 /*break*/, 3];
+                        return [4 /*yield*/, new Promise(function (resolve, reject) {
+                                var img = new Image();
+                                img.onload = function () { return resolve(img); };
+                                img.onerror = reject;
+                                img.src = resolved_1;
+                                if (img.complete === true) {
+                                    setTimeout(function () { return resolve(img); }, 500);
+                                }
+                                if (_this._options.imageTimeout > 0) {
+                                    setTimeout(function () { return reject("Timed out (".concat(_this._options.imageTimeout, "ms) loading image")); }, _this._options.imageTimeout);
+                                }
+                            })];
+                    case 2: return [2 /*return*/, _a.sent()];
+                    case 3:
+                        isExtensionImage = key.startsWith('chrome-extension://');
+                        isSameOrigin = this.isSameOrigin(key) || isExtensionImage;
+                        useCORS = !isInlineImage(key) && this._options.useCORS === true && FEATURES.SUPPORT_CORS_IMAGES && !isSameOrigin;
+                        useProxy = !isInlineImage(key) &&
+                            !isSameOrigin &&
+                            !isBlobImage(key) &&
+                            typeof this._options.proxy === 'string' &&
+                            FEATURES.SUPPORT_CORS_XHR &&
+                            !useCORS &&
+                            !isExtensionImage;
+                        if (!isSameOrigin &&
+                            this._options.allowTaint === false &&
+                            !isInlineImage(key) &&
+                            !isBlobImage(key) &&
+                            !useProxy &&
+                            !useCORS) {
+                            return [2 /*return*/];
+                        }
+                        src = key;
+                        if (!useProxy) return [3 /*break*/, 5];
+                        return [4 /*yield*/, this.proxy(src)];
+                    case 4:
+                        src = _a.sent();
+                        _a.label = 5;
+                    case 5:
+                        this.context.logger.debug("Added image ".concat(key.substring(0, 256)));
+                        return [4 /*yield*/, new Promise(function (resolve, reject) {
+                                var img = new Image();
+                                img.onload = function () { return resolve(img); };
+                                img.onerror = reject;
+                                //ios safari 10.3 taints canvas with data urls unless crossOrigin is set to anonymous
+                                if (isInlineImage(src) || isInlineBase64Image(src) || useCORS) {
+                                    img.crossOrigin = 'anonymous';
+                                }
+                                if (!isInlineImage(src) && useCORS) {
+                                    // in chrome if the image loaded before without crossorigin it will be cached and used later even if the next usage has crossorigin
+                                    // it will fail with CORS error, add a random query parameter just to prevent the chrome from using the cached image
+                                    // see more info about the chrome issue in this link: https://stackoverflow.com/a/49503414
+                                    src = src + (src.includes('?') ? '&' : '?') + "cors=".concat(Math.random());
+                                }
+                                img.src = src;
+                                if (img.complete === true) {
+                                    // Inline XML images may fail to parse, throwing an Error later on
+                                    setTimeout(function () { return resolve(img); }, 500);
+                                }
+                                if (_this._options.imageTimeout > 0) {
+                                    setTimeout(function () { return reject("Timed out (".concat(_this._options.imageTimeout, "ms) loading image")); }, _this._options.imageTimeout);
+                                }
+                            })];
+                    case 6: return [2 /*return*/, _a.sent()];
+                }
+            });
+        });
+    };
+    Cache.prototype.has = function (key) {
+        return key in cache;
+    };
+    Cache.prototype.keys = function () {
+        return Promise.resolve(Object.keys(cache));
+    };
+    Cache.prototype.proxy = function (src) {
+        var _this = this;
+        var proxy = this._options.proxy;
+        if (!proxy) {
+            throw new Error('No proxy defined');
+        }
+        var key = src.substring(0, 256);
+        return new Promise(function (resolve, reject) {
+            var responseType = FEATURES.SUPPORT_RESPONSE_TYPE ? 'blob' : 'text';
+            var xhr = new XMLHttpRequest();
+            xhr.onload = function () {
+                if (xhr.status === 200) {
+                    if (responseType === 'text') {
+                        resolve(xhr.response);
+                    }
+                    else {
+                        var reader_1 = new FileReader();
+                        reader_1.addEventListener('load', function () { return resolve(reader_1.result); }, false);
+                        reader_1.addEventListener('error', function (e) { return reject(e); }, false);
+                        reader_1.readAsDataURL(xhr.response);
+                    }
+                }
+                else {
+                    reject("Failed to proxy resource ".concat(key, " with status code ").concat(xhr.status));
+                }
+            };
+            xhr.onerror = reject;
+            var queryString = proxy.includes('?') ? '&' : '?';
+            xhr.open('GET', "".concat(proxy).concat(queryString, "url=").concat(encodeURIComponent(src), "&responseType=").concat(responseType));
+            if (responseType !== 'text' && xhr instanceof XMLHttpRequest) {
+                xhr.responseType = responseType;
+            }
+            if (_this._options.imageTimeout) {
+                var timeout_1 = _this._options.imageTimeout;
+                xhr.timeout = timeout_1;
+                xhr.ontimeout = function () { return reject("Timed out (".concat(timeout_1, "ms) proxying ").concat(key)); };
+            }
+            xhr.send();
+        });
+    };
+    return Cache;
+}());
+var INLINE_SVG = /^data:image\/svg\+xml/i;
+var INLINE_BASE64 = /^data:image\/.*;base64,/i;
+var INLINE_IMG = /^data:image\/.*/i;
+var isRenderable = function (src) { return FEATURES.SUPPORT_SVG_DRAWING || !isSVG(src); };
+var isInlineImage = function (src) { return INLINE_IMG.test(src); };
+var isInlineBase64Image = function (src) { return INLINE_BASE64.test(src); };
+var isBlobImage = function (src) { return src.slice(0, 4) === 'blob'; };
+var isSVG = function (src) { return src.slice(-3).toLowerCase() === 'svg' || INLINE_SVG.test(src); };
+
+var Logger = /** @class */ (function () {
+    function Logger(_a) {
+        var id = _a.id, enabled = _a.enabled;
+        this.id = id;
+        this.enabled = enabled;
+        this.start = Date.now();
+    }
+    Logger.prototype.debug = function () {
+        var args = [];
+        for (var _i = 0; _i < arguments.length; _i++) {
+            args[_i] = arguments[_i];
+        }
+        if (this.enabled) {
+            if (typeof window !== 'undefined' && window.console && typeof console.debug === 'function') {
+                console.debug.apply(console, __spreadArray([this.id, "".concat(this.getTime(), "ms")], args, false));
+            }
+            else {
+                this.info.apply(this, args);
+            }
+        }
+    };
+    Logger.prototype.getTime = function () {
+        return Date.now() - this.start;
+    };
+    Logger.prototype.info = function () {
+        var args = [];
+        for (var _i = 0; _i < arguments.length; _i++) {
+            args[_i] = arguments[_i];
+        }
+        if (this.enabled) {
+            if (typeof window !== 'undefined' && window.console && typeof console.info === 'function') {
+                console.info.apply(console, __spreadArray([this.id, "".concat(this.getTime(), "ms")], args, false));
+            }
+        }
+    };
+    Logger.prototype.warn = function () {
+        var args = [];
+        for (var _i = 0; _i < arguments.length; _i++) {
+            args[_i] = arguments[_i];
+        }
+        if (this.enabled) {
+            if (typeof window !== 'undefined' && window.console && typeof console.warn === 'function') {
+                console.warn.apply(console, __spreadArray([this.id, "".concat(this.getTime(), "ms")], args, false));
+            }
+            else {
+                this.info.apply(this, args);
+            }
+        }
+    };
+    Logger.prototype.error = function () {
+        var args = [];
+        for (var _i = 0; _i < arguments.length; _i++) {
+            args[_i] = arguments[_i];
+        }
+        if (this.enabled) {
+            if (typeof window !== 'undefined' && window.console && typeof console.error === 'function') {
+                console.error.apply(console, __spreadArray([this.id, "".concat(this.getTime(), "ms")], args, false));
+            }
+            else {
+                this.info.apply(this, args);
+            }
+        }
+    };
+    Logger.instances = {};
+    return Logger;
+}());
+
+/** Default weights — render gets the lion's share because it has per-element events. */
+var DEFAULT_PROGRESS_WEIGHTS = {
+    clone: 1,
+    parse: 1,
+    render: 8,
+};
+/**
+ * Builds `ProgressThresholds` from a (possibly partial) `ProgressWeights`
+ * object, merging in `DEFAULT_PROGRESS_WEIGHTS` for any missing fields.
+ */
+function buildProgressThresholds(weights) {
+    var w = __assign(__assign({}, DEFAULT_PROGRESS_WEIGHTS), weights);
+    // Guard against zero or negative values.
+    var clone = Math.max(0, w.clone);
+    var parse = Math.max(0, w.parse);
+    var render = Math.max(0, w.render);
+    var total = clone + parse + render;
+    if (total === 0) {
+        // Degenerate: all zero — fall back to defaults.
+        return { cloneEnd: 10, parseEnd: 20 };
+    }
+    var cloneEnd = (clone / total) * 95; // cap at 95 to leave room for the 'end' event
+    var parseEnd = ((clone + parse) / total) * 95;
+    return {
+        cloneEnd: Math.round(cloneEnd),
+        parseEnd: Math.round(parseEnd),
+    };
+}
+/**
+ * Relative position (0..1) of each clone sub-step within the clone band.
+ * These are rough estimates of how far through cloning each milestone is;
+ * they only drive the progress bar, not any timing logic.
+ */
+var CLONE_STEP_FRACTION = {
+    'dom-cloned': 0.25,
+    'html-written': 0.4,
+    'iframe-loaded': 0.75,
+    'fonts-ready': 0.9,
+    'images-ready': 0.95,
+    'onclone-done': 1,
+};
+/**
+ * Maps a clone sub-step to an absolute percentage within the `[0, cloneEnd]`
+ * band, so sub-events advance the bar smoothly during the (often long) clone
+ * phase instead of jumping straight to `cloneEnd`.
+ */
+function cloneStepPercentage(step, cloneEnd) {
+    return CLONE_STEP_FRACTION[step] * cloneEnd;
+}
+// ---------------------------------------------------------------------------
+// Node counting helper
+// ---------------------------------------------------------------------------
+/**
+ * Counts the total number of renderable nodes in a StackingContext tree.
+ * This is used upfront to compute per-element percentages during rendering.
+ */
+function countStackingContextNodes(stack) {
+    var count = 1; // the root element itself
+    for (var _i = 0, _a = stack.negativeZIndex; _i < _a.length; _i++) {
+        var child = _a[_i];
+        count += countStackingContextNodes(child);
+    }
+    for (var _b = 0, _c = stack.nonInlineLevel; _b < _c.length; _b++) {
+        _c[_b];
+        count += 1; // renderNode (leaf, not a stack)
+    }
+    for (var _d = 0, _e = stack.nonPositionedFloats; _d < _e.length; _d++) {
+        var child = _e[_d];
+        count += countStackingContextNodes(child);
+    }
+    for (var _f = 0, _g = stack.nonPositionedInlineLevel; _f < _g.length; _f++) {
+        var child = _g[_f];
+        count += countStackingContextNodes(child);
+    }
+    for (var _h = 0, _j = stack.inlineLevel; _h < _j.length; _h++) {
+        _j[_h];
+        count += 1; // renderNode (leaf)
+    }
+    for (var _k = 0, _l = stack.zeroOrAutoZIndexOrTransformedOrOpacity; _k < _l.length; _k++) {
+        var child = _l[_k];
+        count += countStackingContextNodes(child);
+    }
+    for (var _m = 0, _o = stack.positiveZIndex; _m < _o.length; _m++) {
+        var child = _o[_m];
+        count += countStackingContextNodes(child);
+    }
+    return count;
+}
+
+var Context = /** @class */ (function () {
+    function Context(options, windowBounds) {
+        var _a;
+        this.windowBounds = windowBounds;
+        this.instanceName = "#".concat(Context.instanceCount++);
+        this._progressStartTime = 0;
+        this.logger = new Logger({ id: this.instanceName, enabled: options.logging });
+        this.cache = (_a = options.cache) !== null && _a !== void 0 ? _a : new Cache(this, options);
+        this._onError = options.onError;
+        this._onProgress = options.onProgress;
+        this._progressStartTime = Date.now();
+        this.progressThresholds = buildProgressThresholds(options.progressWeights);
+    }
+    /**
+     * Logs an error and notifies the `onError` callback (if provided).
+     * Use this instead of `logger.error` for recoverable resource failures that
+     * callers may want to observe.
+     */
+    Context.prototype.error = function (message, error) {
+        var _a;
+        (_a = this.logger).error.apply(_a, __spreadArray([message], (error !== undefined ? [error] : []), false));
+        if (this._onError) {
+            var err = error instanceof Error ? error : new Error(message);
+            this._onError(err);
+        }
+    };
+    /**
+     * Fires the `onProgress` callback (if provided) with the supplied event data.
+     * Safe to call even when no callback is registered.
+     */
+    Context.prototype.progress = function (state, phase, percentage, extra) {
+        if (!this._onProgress) {
+            return;
+        }
+        var event = __assign({ state: state, phase: phase, percentage: Math.min(100, Math.max(0, Math.round(percentage))), elapsedMs: Date.now() - this._progressStartTime }, extra);
+        try {
+            this._onProgress(event);
+        }
+        catch (_e) {
+            // Never let a user callback crash the renderer.
+        }
+    };
+    Context.instanceCount = 1;
+    return Context;
+}());
+
+var Bounds = /** @class */ (function () {
+    function Bounds(left, top, width, height) {
+        this.left = left;
+        this.top = top;
+        this.width = width;
+        this.height = height;
+    }
+    Bounds.prototype.add = function (x, y, w, h) {
+        return new Bounds(this.left + x, this.top + y, this.width + w, this.height + h);
+    };
+    Bounds.fromClientRect = function (context, clientRect) {
+        return new Bounds(clientRect.left + context.windowBounds.left, clientRect.top + context.windowBounds.top, clientRect.width, clientRect.height);
+    };
+    Bounds.fromDOMRectList = function (context, domRectList) {
+        var domRect = Array.from(domRectList).find(function (rect) { return rect.width !== 0; });
+        return domRect
+            ? new Bounds(domRect.left + context.windowBounds.left, domRect.top + context.windowBounds.top, domRect.width, domRect.height)
+            : Bounds.EMPTY;
+    };
+    Bounds.EMPTY = new Bounds(0, 0, 0, 0);
+    return Bounds;
+}());
+var parseBounds = function (context, node) {
+    return Bounds.fromClientRect(context, node.getBoundingClientRect());
+};
+var parseDocumentSize = function (document) {
+    var body = document.body;
+    var documentElement = document.documentElement;
+    if (!body || !documentElement) {
+        throw new Error("Unable to get document size");
+    }
+    var width = Math.max(Math.max(body.scrollWidth, documentElement.scrollWidth), Math.max(body.offsetWidth, documentElement.offsetWidth), Math.max(body.clientWidth, documentElement.clientWidth));
+    var height = Math.max(Math.max(body.scrollHeight, documentElement.scrollHeight), Math.max(body.offsetHeight, documentElement.offsetHeight), Math.max(body.clientHeight, documentElement.clientHeight));
+    return new Bounds(0, 0, width, height);
+};
 
 // https://www.w3.org/TR/css-syntax-3
 var FLAG_UNRESTRICTED = 1 << 0;
@@ -7972,6 +8686,29 @@ var COLORS = {
     YELLOWGREEN: 0x9acd32ff,
 };
 
+var elementDebuggerAttribute = 'data-html2canvas-debug';
+var getElementDebugType = function (element) {
+    var attribute = element.getAttribute(elementDebuggerAttribute);
+    switch (attribute) {
+        case 'all':
+            return 1 /* DebuggerType.ALL */;
+        case 'clone':
+            return 2 /* DebuggerType.CLONE */;
+        case 'parse':
+            return 3 /* DebuggerType.PARSE */;
+        case 'render':
+            return 4 /* DebuggerType.RENDER */;
+        default:
+            return 0 /* DebuggerType.NONE */;
+    }
+};
+var isDebugging = function (element, type) {
+    var elementType = getElementDebugType(element);
+    return elementType === 1 /* DebuggerType.ALL */ || type === elementType;
+};
+
+var contains = function (bit, value) { return (bit & value) !== 0; };
+
 var isLength = function (token) {
     return token.type === 17 /* TokenType.NUMBER_TOKEN */ || token.type === 15 /* TokenType.DIMENSION_TOKEN */;
 };
@@ -9107,20 +9844,22 @@ var imageSet = function (context, args) {
                 context.cache.addImage(url);
                 bestImage = urlImage;
             }
+            else if (imageToken.type === 22 /* TokenType.URL_TOKEN */) {
+                // url("…") token
+                var url = imageToken.value;
+                var urlImage = { url: url, type: 0 /* CSSImageType.URL */ };
+                context.cache.addImage(url);
+                bestImage = urlImage;
+            }
             else {
-                try {
-                    bestImage = image.parse(context, imageToken);
-                }
-                catch (_c) {
-                    // url() FUNCTION inside image-set: extract inner URL/string token
-                    var fn = imageToken;
-                    var inner = ((_a = fn.values) !== null && _a !== void 0 ? _a : []).find(function (t) { return t.type === 0 /* TokenType.STRING_TOKEN */ || t.type === 22 /* TokenType.URL_TOKEN */; });
-                    if (inner) {
-                        var url = inner.value;
-                        var urlImage = { url: url, type: 0 /* CSSImageType.URL */ };
-                        context.cache.addImage(url);
-                        bestImage = urlImage;
-                    }
+                // url() FUNCTION inside image-set: extract inner URL/string token
+                var fn = imageToken;
+                var inner = ((_a = fn.values) !== null && _a !== void 0 ? _a : []).find(function (t) { return t.type === 0 /* TokenType.STRING_TOKEN */ || t.type === 22 /* TokenType.URL_TOKEN */; });
+                if (inner) {
+                    var url = inner.value;
+                    var urlImage = { url: url, type: 0 /* CSSImageType.URL */ };
+                    context.cache.addImage(url);
+                    bestImage = urlImage;
                 }
             }
         }
@@ -12445,6 +13184,377 @@ var parse = function (context, descriptor, style) {
     }
 };
 
+var CounterState = /** @class */ (function () {
+    function CounterState() {
+        this.counters = {};
+    }
+    CounterState.prototype.getCounterValue = function (name) {
+        var counter = this.counters[name];
+        if (counter && counter.length) {
+            return counter[counter.length - 1];
+        }
+        return 1;
+    };
+    CounterState.prototype.getCounterValues = function (name) {
+        var counter = this.counters[name];
+        return counter ? counter : [];
+    };
+    CounterState.prototype.pop = function (counters) {
+        var _this = this;
+        counters.forEach(function (counter) { return _this.counters[counter].pop(); });
+    };
+    CounterState.prototype.parse = function (style) {
+        var _this = this;
+        var counterIncrement = style.counterIncrement;
+        var counterReset = style.counterReset;
+        var canReset = true;
+        if (counterIncrement !== null) {
+            counterIncrement.forEach(function (entry) {
+                var counter = _this.counters[entry.counter];
+                if (counter && entry.increment !== 0) {
+                    canReset = false;
+                    if (!counter.length) {
+                        counter.push(1);
+                    }
+                    counter[Math.max(0, counter.length - 1)] += entry.increment;
+                }
+            });
+        }
+        var counterNames = [];
+        if (canReset) {
+            counterReset.forEach(function (entry) {
+                var counter = _this.counters[entry.counter];
+                counterNames.push(entry.counter);
+                if (!counter) {
+                    counter = _this.counters[entry.counter] = [];
+                }
+                counter.push(entry.reset);
+            });
+        }
+        return counterNames;
+    };
+    return CounterState;
+}());
+var ROMAN_UPPER = {
+    integers: [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1],
+    values: ['M', 'CM', 'D', 'CD', 'C', 'XC', 'L', 'XL', 'X', 'IX', 'V', 'IV', 'I'],
+};
+var ARMENIAN = {
+    integers: [
+        9000, 8000, 7000, 6000, 5000, 4000, 3000, 2000, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100, 90, 80, 70,
+        60, 50, 40, 30, 20, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1,
+    ],
+    values: [
+        'Ք',
+        'Փ',
+        'Ւ',
+        'Ց',
+        'Ր',
+        'Տ',
+        'Վ',
+        'Ս',
+        'Ռ',
+        'Ջ',
+        'Պ',
+        'Չ',
+        'Ո',
+        'Շ',
+        'Ն',
+        'Յ',
+        'Մ',
+        'Ճ',
+        'Ղ',
+        'Ձ',
+        'Հ',
+        'Կ',
+        'Ծ',
+        'Խ',
+        'Լ',
+        'Ի',
+        'Ժ',
+        'Թ',
+        'Ը',
+        'Է',
+        'Զ',
+        'Ե',
+        'Դ',
+        'Գ',
+        'Բ',
+        'Ա',
+    ],
+};
+var HEBREW = {
+    integers: [
+        10000, 9000, 8000, 7000, 6000, 5000, 4000, 3000, 2000, 1000, 400, 300, 200, 100, 90, 80, 70, 60, 50, 40, 30, 20,
+        19, 18, 17, 16, 15, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1,
+    ],
+    values: [
+        'י׳',
+        'ט׳',
+        'ח׳',
+        'ז׳',
+        'ו׳',
+        'ה׳',
+        'ד׳',
+        'ג׳',
+        'ב׳',
+        'א׳',
+        'ת',
+        'ש',
+        'ר',
+        'ק',
+        'צ',
+        'פ',
+        'ע',
+        'ס',
+        'נ',
+        'מ',
+        'ל',
+        'כ',
+        'יט',
+        'יח',
+        'יז',
+        'טז',
+        'טו',
+        'י',
+        'ט',
+        'ח',
+        'ז',
+        'ו',
+        'ה',
+        'ד',
+        'ג',
+        'ב',
+        'א',
+    ],
+};
+var GEORGIAN = {
+    integers: [
+        10000, 9000, 8000, 7000, 6000, 5000, 4000, 3000, 2000, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100, 90,
+        80, 70, 60, 50, 40, 30, 20, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1,
+    ],
+    values: [
+        'ჵ',
+        'ჰ',
+        'ჯ',
+        'ჴ',
+        'ხ',
+        'ჭ',
+        'წ',
+        'ძ',
+        'ც',
+        'ჩ',
+        'შ',
+        'ყ',
+        'ღ',
+        'ქ',
+        'ფ',
+        'ჳ',
+        'ტ',
+        'ს',
+        'რ',
+        'ჟ',
+        'პ',
+        'ო',
+        'ჲ',
+        'ნ',
+        'მ',
+        'ლ',
+        'კ',
+        'ი',
+        'თ',
+        'ჱ',
+        'ზ',
+        'ვ',
+        'ე',
+        'დ',
+        'გ',
+        'ბ',
+        'ა',
+    ],
+};
+var createAdditiveCounter = function (value, min, max, symbols, fallback, suffix) {
+    if (value < min || value > max) {
+        return createCounterText(value, fallback, suffix.length > 0);
+    }
+    return (symbols.integers.reduce(function (string, integer, index) {
+        while (value >= integer) {
+            value -= integer;
+            string += symbols.values[index];
+        }
+        return string;
+    }, '') + suffix);
+};
+var createCounterStyleWithSymbolResolver = function (value, codePointRangeLength, isNumeric, resolver) {
+    var string = '';
+    do {
+        if (!isNumeric) {
+            value--;
+        }
+        string = resolver(value) + string;
+        value /= codePointRangeLength;
+    } while (value * codePointRangeLength >= codePointRangeLength);
+    return string;
+};
+var createCounterStyleFromRange = function (value, codePointRangeStart, codePointRangeEnd, isNumeric, suffix) {
+    var codePointRangeLength = codePointRangeEnd - codePointRangeStart + 1;
+    return ((value < 0 ? '-' : '') +
+        (createCounterStyleWithSymbolResolver(Math.abs(value), codePointRangeLength, isNumeric, function (codePoint) {
+            return fromCodePoint(Math.floor(codePoint % codePointRangeLength) + codePointRangeStart);
+        }) +
+            suffix));
+};
+var createCounterStyleFromSymbols = function (value, symbols, suffix) {
+    if (suffix === void 0) { suffix = '. '; }
+    var codePointRangeLength = symbols.length;
+    return (createCounterStyleWithSymbolResolver(Math.abs(value), codePointRangeLength, false, function (codePoint) { return symbols[Math.floor(codePoint % codePointRangeLength)]; }) + suffix);
+};
+var CJK_ZEROS = 1 << 0;
+var CJK_TEN_COEFFICIENTS = 1 << 1;
+var CJK_TEN_HIGH_COEFFICIENTS = 1 << 2;
+var CJK_HUNDRED_COEFFICIENTS = 1 << 3;
+var createCJKCounter = function (value, numbers, multipliers, negativeSign, suffix, flags) {
+    if (value < -9999 || value > 9999) {
+        return createCounterText(value, 4 /* LIST_STYLE_TYPE.CJK_DECIMAL */, suffix.length > 0);
+    }
+    var tmp = Math.abs(value);
+    var string = suffix;
+    if (tmp === 0) {
+        return numbers[0] + string;
+    }
+    for (var digit = 0; tmp > 0 && digit <= 4; digit++) {
+        var coefficient = tmp % 10;
+        if (coefficient === 0 && contains(flags, CJK_ZEROS) && string !== '') {
+            string = numbers[coefficient] + string;
+        }
+        else if (coefficient > 1 ||
+            (coefficient === 1 && digit === 0) ||
+            (coefficient === 1 && digit === 1 && contains(flags, CJK_TEN_COEFFICIENTS)) ||
+            (coefficient === 1 && digit === 1 && contains(flags, CJK_TEN_HIGH_COEFFICIENTS) && value > 100) ||
+            (coefficient === 1 && digit > 1 && contains(flags, CJK_HUNDRED_COEFFICIENTS))) {
+            string = numbers[coefficient] + (digit > 0 ? multipliers[digit - 1] : '') + string;
+        }
+        else if (coefficient === 1 && digit > 0) {
+            string = multipliers[digit - 1] + string;
+        }
+        tmp = Math.floor(tmp / 10);
+    }
+    return (value < 0 ? negativeSign : '') + string;
+};
+var CHINESE_INFORMAL_MULTIPLIERS = '十百千萬';
+var CHINESE_FORMAL_MULTIPLIERS = '拾佰仟萬';
+var JAPANESE_NEGATIVE = 'マイナス';
+var KOREAN_NEGATIVE = '마이너스';
+var createCounterText = function (value, type, appendSuffix) {
+    var defaultSuffix = appendSuffix ? '. ' : '';
+    var cjkSuffix = appendSuffix ? '、' : '';
+    var koreanSuffix = appendSuffix ? ', ' : '';
+    var spaceSuffix = appendSuffix ? ' ' : '';
+    switch (type) {
+        case 0 /* LIST_STYLE_TYPE.DISC */:
+            return '•' + spaceSuffix;
+        case 1 /* LIST_STYLE_TYPE.CIRCLE */:
+            return '◦' + spaceSuffix;
+        case 2 /* LIST_STYLE_TYPE.SQUARE */:
+            return '◾' + spaceSuffix;
+        case 5 /* LIST_STYLE_TYPE.DECIMAL_LEADING_ZERO */:
+            var string = createCounterStyleFromRange(value, 48, 57, true, defaultSuffix);
+            return string.length < 4 ? "0".concat(string) : string;
+        case 4 /* LIST_STYLE_TYPE.CJK_DECIMAL */:
+            return createCounterStyleFromSymbols(value, '〇一二三四五六七八九', cjkSuffix);
+        case 6 /* LIST_STYLE_TYPE.LOWER_ROMAN */:
+            return createAdditiveCounter(value, 1, 3999, ROMAN_UPPER, 3 /* LIST_STYLE_TYPE.DECIMAL */, defaultSuffix).toLowerCase();
+        case 7 /* LIST_STYLE_TYPE.UPPER_ROMAN */:
+            return createAdditiveCounter(value, 1, 3999, ROMAN_UPPER, 3 /* LIST_STYLE_TYPE.DECIMAL */, defaultSuffix);
+        case 8 /* LIST_STYLE_TYPE.LOWER_GREEK */:
+            return createCounterStyleFromRange(value, 945, 969, false, defaultSuffix);
+        case 9 /* LIST_STYLE_TYPE.LOWER_ALPHA */:
+            return createCounterStyleFromRange(value, 97, 122, false, defaultSuffix);
+        case 10 /* LIST_STYLE_TYPE.UPPER_ALPHA */:
+            return createCounterStyleFromRange(value, 65, 90, false, defaultSuffix);
+        case 11 /* LIST_STYLE_TYPE.ARABIC_INDIC */:
+            return createCounterStyleFromRange(value, 1632, 1641, true, defaultSuffix);
+        case 12 /* LIST_STYLE_TYPE.ARMENIAN */:
+        case 50 /* LIST_STYLE_TYPE.UPPER_ARMENIAN */:
+            return createAdditiveCounter(value, 1, 9999, ARMENIAN, 3 /* LIST_STYLE_TYPE.DECIMAL */, defaultSuffix);
+        case 36 /* LIST_STYLE_TYPE.LOWER_ARMENIAN */:
+            return createAdditiveCounter(value, 1, 9999, ARMENIAN, 3 /* LIST_STYLE_TYPE.DECIMAL */, defaultSuffix).toLowerCase();
+        case 13 /* LIST_STYLE_TYPE.BENGALI */:
+            return createCounterStyleFromRange(value, 2534, 2543, true, defaultSuffix);
+        case 14 /* LIST_STYLE_TYPE.CAMBODIAN */:
+        case 31 /* LIST_STYLE_TYPE.KHMER */:
+            return createCounterStyleFromRange(value, 6112, 6121, true, defaultSuffix);
+        case 15 /* LIST_STYLE_TYPE.CJK_EARTHLY_BRANCH */:
+            return createCounterStyleFromSymbols(value, '子丑寅卯辰巳午未申酉戌亥', cjkSuffix);
+        case 16 /* LIST_STYLE_TYPE.CJK_HEAVENLY_STEM */:
+            return createCounterStyleFromSymbols(value, '甲乙丙丁戊己庚辛壬癸', cjkSuffix);
+        case 17 /* LIST_STYLE_TYPE.CJK_IDEOGRAPHIC */:
+        case 49 /* LIST_STYLE_TYPE.TRAD_CHINESE_INFORMAL */:
+            return createCJKCounter(value, '零一二三四五六七八九', CHINESE_INFORMAL_MULTIPLIERS, '負', cjkSuffix, CJK_TEN_COEFFICIENTS | CJK_TEN_HIGH_COEFFICIENTS | CJK_HUNDRED_COEFFICIENTS);
+        case 48 /* LIST_STYLE_TYPE.TRAD_CHINESE_FORMAL */:
+            return createCJKCounter(value, '零壹貳參肆伍陸柒捌玖', CHINESE_FORMAL_MULTIPLIERS, '負', cjkSuffix, CJK_ZEROS | CJK_TEN_COEFFICIENTS | CJK_TEN_HIGH_COEFFICIENTS | CJK_HUNDRED_COEFFICIENTS);
+        case 43 /* LIST_STYLE_TYPE.SIMP_CHINESE_INFORMAL */:
+            return createCJKCounter(value, '零一二三四五六七八九', CHINESE_INFORMAL_MULTIPLIERS, '负', cjkSuffix, CJK_TEN_COEFFICIENTS | CJK_TEN_HIGH_COEFFICIENTS | CJK_HUNDRED_COEFFICIENTS);
+        case 42 /* LIST_STYLE_TYPE.SIMP_CHINESE_FORMAL */:
+            return createCJKCounter(value, '零壹贰叁肆伍陆柒捌玖', CHINESE_FORMAL_MULTIPLIERS, '负', cjkSuffix, CJK_ZEROS | CJK_TEN_COEFFICIENTS | CJK_TEN_HIGH_COEFFICIENTS | CJK_HUNDRED_COEFFICIENTS);
+        case 27 /* LIST_STYLE_TYPE.JAPANESE_INFORMAL */:
+            return createCJKCounter(value, '〇一二三四五六七八九', '十百千万', JAPANESE_NEGATIVE, cjkSuffix, 0);
+        case 26 /* LIST_STYLE_TYPE.JAPANESE_FORMAL */:
+            return createCJKCounter(value, '零壱弐参四伍六七八九', '拾百千万', JAPANESE_NEGATIVE, cjkSuffix, CJK_ZEROS | CJK_TEN_COEFFICIENTS | CJK_TEN_HIGH_COEFFICIENTS);
+        case 32 /* LIST_STYLE_TYPE.KOREAN_HANGUL_FORMAL */:
+            return createCJKCounter(value, '영일이삼사오육칠팔구', '십백천만', KOREAN_NEGATIVE, koreanSuffix, CJK_ZEROS | CJK_TEN_COEFFICIENTS | CJK_TEN_HIGH_COEFFICIENTS);
+        case 34 /* LIST_STYLE_TYPE.KOREAN_HANJA_INFORMAL */:
+            return createCJKCounter(value, '零一二三四五六七八九', '十百千萬', KOREAN_NEGATIVE, koreanSuffix, 0);
+        case 33 /* LIST_STYLE_TYPE.KOREAN_HANJA_FORMAL */:
+            return createCJKCounter(value, '零壹貳參四五六七八九', '拾百千', KOREAN_NEGATIVE, koreanSuffix, CJK_ZEROS | CJK_TEN_COEFFICIENTS | CJK_TEN_HIGH_COEFFICIENTS);
+        case 18 /* LIST_STYLE_TYPE.DEVANAGARI */:
+            return createCounterStyleFromRange(value, 0x966, 0x96f, true, defaultSuffix);
+        case 20 /* LIST_STYLE_TYPE.GEORGIAN */:
+            return createAdditiveCounter(value, 1, 19999, GEORGIAN, 3 /* LIST_STYLE_TYPE.DECIMAL */, defaultSuffix);
+        case 21 /* LIST_STYLE_TYPE.GUJARATI */:
+            return createCounterStyleFromRange(value, 0xae6, 0xaef, true, defaultSuffix);
+        case 22 /* LIST_STYLE_TYPE.GURMUKHI */:
+            return createCounterStyleFromRange(value, 0xa66, 0xa6f, true, defaultSuffix);
+        case 23 /* LIST_STYLE_TYPE.HEBREW */:
+            return createAdditiveCounter(value, 1, 10999, HEBREW, 3 /* LIST_STYLE_TYPE.DECIMAL */, defaultSuffix);
+        case 24 /* LIST_STYLE_TYPE.HIRAGANA */:
+            return createCounterStyleFromSymbols(value, 'あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわゐゑをん');
+        case 25 /* LIST_STYLE_TYPE.HIRAGANA_IROHA */:
+            return createCounterStyleFromSymbols(value, 'いろはにほへとちりぬるをわかよたれそつねならむうゐのおくやまけふこえてあさきゆめみしゑひもせす');
+        case 28 /* LIST_STYLE_TYPE.KANNADA */:
+            return createCounterStyleFromRange(value, 0xce6, 0xcef, true, defaultSuffix);
+        case 29 /* LIST_STYLE_TYPE.KATAKANA */:
+            return createCounterStyleFromSymbols(value, 'アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヰヱヲン', cjkSuffix);
+        case 30 /* LIST_STYLE_TYPE.KATAKANA_IROHA */:
+            return createCounterStyleFromSymbols(value, 'イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセス', cjkSuffix);
+        case 35 /* LIST_STYLE_TYPE.LAO */:
+            return createCounterStyleFromRange(value, 0xed0, 0xed9, true, defaultSuffix);
+        case 38 /* LIST_STYLE_TYPE.MONGOLIAN */:
+            return createCounterStyleFromRange(value, 0x1810, 0x1819, true, defaultSuffix);
+        case 39 /* LIST_STYLE_TYPE.MYANMAR */:
+            return createCounterStyleFromRange(value, 0x1040, 0x1049, true, defaultSuffix);
+        case 40 /* LIST_STYLE_TYPE.ORIYA */:
+            return createCounterStyleFromRange(value, 0xb66, 0xb6f, true, defaultSuffix);
+        case 41 /* LIST_STYLE_TYPE.PERSIAN */:
+            return createCounterStyleFromRange(value, 0x6f0, 0x6f9, true, defaultSuffix);
+        case 44 /* LIST_STYLE_TYPE.TAMIL */:
+            return createCounterStyleFromRange(value, 0xbe6, 0xbef, true, defaultSuffix);
+        case 45 /* LIST_STYLE_TYPE.TELUGU */:
+            return createCounterStyleFromRange(value, 0xc66, 0xc6f, true, defaultSuffix);
+        case 46 /* LIST_STYLE_TYPE.THAI */:
+            return createCounterStyleFromRange(value, 0xe50, 0xe59, true, defaultSuffix);
+        case 47 /* LIST_STYLE_TYPE.TIBETAN */:
+            return createCounterStyleFromRange(value, 0xf20, 0xf29, true, defaultSuffix);
+        case 51 /* LIST_STYLE_TYPE.DISCLOSURE_OPEN */:
+            return '\u25BE'; // ▾ (down-pointing small triangle)
+        case 52 /* LIST_STYLE_TYPE.DISCLOSURE_CLOSED */:
+            return '\u25B8'; // ▸ (right-pointing small triangle)
+        case 3 /* LIST_STYLE_TYPE.DECIMAL */:
+        default:
+            return createCounterStyleFromRange(value, 48, 57, true, defaultSuffix);
+    }
+};
+
 /**
  * Data attribute names used to pass pseudo-element style information from
  * the document cloner (which reads getComputedStyle on the original DOM)
@@ -12461,63 +13571,6 @@ var DATA_ATTR_PLACEHOLDER = 'data-h2c-placeholder';
 var DATA_ATTR_MARKER = 'data-h2c-marker';
 /** Serialised -webkit-box-reflect value (CSS string), used as fallback on Firefox. */
 var DATA_ATTR_BOX_REFLECT = 'data-h2c-box-reflect';
-
-var elementDebuggerAttribute = 'data-html2canvas-debug';
-var getElementDebugType = function (element) {
-    var attribute = element.getAttribute(elementDebuggerAttribute);
-    switch (attribute) {
-        case 'all':
-            return 1 /* DebuggerType.ALL */;
-        case 'clone':
-            return 2 /* DebuggerType.CLONE */;
-        case 'parse':
-            return 3 /* DebuggerType.PARSE */;
-        case 'render':
-            return 4 /* DebuggerType.RENDER */;
-        default:
-            return 0 /* DebuggerType.NONE */;
-    }
-};
-var isDebugging = function (element, type) {
-    var elementType = getElementDebugType(element);
-    return elementType === 1 /* DebuggerType.ALL */ || type === elementType;
-};
-
-var Bounds = /** @class */ (function () {
-    function Bounds(left, top, width, height) {
-        this.left = left;
-        this.top = top;
-        this.width = width;
-        this.height = height;
-    }
-    Bounds.prototype.add = function (x, y, w, h) {
-        return new Bounds(this.left + x, this.top + y, this.width + w, this.height + h);
-    };
-    Bounds.fromClientRect = function (context, clientRect) {
-        return new Bounds(clientRect.left + context.windowBounds.left, clientRect.top + context.windowBounds.top, clientRect.width, clientRect.height);
-    };
-    Bounds.fromDOMRectList = function (context, domRectList) {
-        var domRect = Array.from(domRectList).find(function (rect) { return rect.width !== 0; });
-        return domRect
-            ? new Bounds(domRect.left + context.windowBounds.left, domRect.top + context.windowBounds.top, domRect.width, domRect.height)
-            : Bounds.EMPTY;
-    };
-    Bounds.EMPTY = new Bounds(0, 0, 0, 0);
-    return Bounds;
-}());
-var parseBounds = function (context, node) {
-    return Bounds.fromClientRect(context, node.getBoundingClientRect());
-};
-var parseDocumentSize = function (document) {
-    var body = document.body;
-    var documentElement = document.documentElement;
-    if (!body || !documentElement) {
-        throw new Error("Unable to get document size");
-    }
-    var width = Math.max(Math.max(body.scrollWidth, documentElement.scrollWidth), Math.max(body.offsetWidth, documentElement.offsetWidth), Math.max(body.clientWidth, documentElement.clientWidth));
-    var height = Math.max(Math.max(body.scrollHeight, documentElement.scrollHeight), Math.max(body.offsetHeight, documentElement.offsetHeight), Math.max(body.clientHeight, documentElement.clientHeight));
-    return new Bounds(0, 0, width, height);
-};
 
 var ElementContainer = /** @class */ (function () {
     function ElementContainer(context, element) {
@@ -12694,7 +13747,7 @@ var CanvasElementContainer = /** @class */ (function (_super) {
 
 var IFrameElementContainer = /** @class */ (function (_super) {
     __extends(IFrameElementContainer, _super);
-    function IFrameElementContainer(context, iframe) {
+    function IFrameElementContainer(context, iframe, parseTree) {
         var _this = _super.call(this, context, iframe) || this;
         _this.src = iframe.src;
         _this.width = parseInt(iframe.width, 10) || iframe.offsetWidth || 0;
@@ -13414,7 +14467,7 @@ var createContainer = function (context, element) {
         return new TextareaElementContainer(context, element);
     }
     if (isIFrameElement(element)) {
-        return new IFrameElementContainer(context, element);
+        return new IFrameElementContainer(context, element, parseTree);
     }
     if (isProgressElement(element)) {
         return new ProgressElementContainer(context, element);
@@ -13446,18 +14499,11 @@ var createsRealStackingContext = function (node, container, root) {
 var createsStackingContext = function (styles) { return styles.isPositioned() || styles.isFloating(); };
 var isTextNode = function (node) { return node.nodeType === Node.TEXT_NODE; };
 var isElementNode = function (node) { return node.nodeType === Node.ELEMENT_NODE; };
-var isHTMLElementNode = function (node) {
-    return isElementNode(node) && typeof node.style !== 'undefined' && !isSVGElementNode(node);
-};
-var isSVGElementNode = function (element) {
-    return typeof element.className === 'object';
-};
 var isLIElement = function (node) { return node.tagName === 'LI'; };
 var isOLElement = function (node) { return node.tagName === 'OL'; };
 var isInputElement = function (node) { return node.tagName === 'INPUT'; };
 var isHTMLElement = function (node) { return node.tagName === 'HTML'; };
 var isSVGElement = function (node) { return node.tagName === 'svg'; };
-var isSVGForeignObjectElement = function (node) { return node.tagName === 'foreignObject'; };
 var isBodyElement = function (node) { return node.tagName === 'BODY'; };
 var isCanvasElement = function (node) { return node.tagName === 'CANVAS'; };
 var isVideoElement = function (node) { return node.tagName === 'VIDEO'; };
@@ -13503,1043 +14549,6 @@ var isLoadedObjectElement = function (node) {
         return true;
     }
     return false;
-};
-
-var testRangeBounds = function (document) {
-    var TEST_HEIGHT = 123;
-    if (document.createRange) {
-        var range = document.createRange();
-        if (range.getBoundingClientRect) {
-            var testElement = document.createElement('boundtest');
-            testElement.style.height = "".concat(TEST_HEIGHT, "px");
-            testElement.style.display = 'block';
-            document.body.appendChild(testElement);
-            range.selectNode(testElement);
-            var rangeBounds = range.getBoundingClientRect();
-            var rangeHeight = Math.round(rangeBounds.height);
-            document.body.removeChild(testElement);
-            if (rangeHeight === TEST_HEIGHT) {
-                return true;
-            }
-        }
-    }
-    return false;
-};
-var testIOSLineBreak = function (document) {
-    var testElement = document.createElement('boundtest');
-    testElement.style.width = '50px';
-    testElement.style.display = 'block';
-    testElement.style.fontSize = '12px';
-    testElement.style.letterSpacing = '0px';
-    testElement.style.wordSpacing = '0px';
-    document.body.appendChild(testElement);
-    var range = document.createRange();
-    testElement.innerHTML = typeof ''.repeat === 'function' ? '&#128104;'.repeat(10) : '';
-    var node = testElement.firstChild;
-    var textList = toCodePoints(node.data).map(function (i) { return fromCodePoint(i); });
-    var offset = 0;
-    var prev = {};
-    // ios 13 does not handle range getBoundingClientRect line changes correctly #2177
-    var supports = textList.every(function (text, i) {
-        range.setStart(node, offset);
-        range.setEnd(node, offset + text.length);
-        var rect = range.getBoundingClientRect();
-        offset += text.length;
-        var boundAhead = rect.x > prev.x || rect.y > prev.y;
-        prev = rect;
-        if (i === 0) {
-            return true;
-        }
-        return boundAhead;
-    });
-    document.body.removeChild(testElement);
-    return supports;
-};
-var testCORS = function () { return typeof new Image().crossOrigin !== 'undefined'; };
-var testResponseType = function () { return typeof new XMLHttpRequest().responseType === 'string'; };
-var testSVG = function (document) {
-    var img = new Image();
-    var canvas = document.createElement('canvas');
-    var ctx = canvas.getContext('2d');
-    if (!ctx) {
-        return false;
-    }
-    img.src = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'></svg>";
-    try {
-        ctx.drawImage(img, 0, 0);
-        canvas.toDataURL();
-    }
-    catch (e) {
-        return false;
-    }
-    return true;
-};
-var isGreenPixel = function (data) {
-    return data[0] === 0 && data[1] === 255 && data[2] === 0 && data[3] === 255;
-};
-var testForeignObject = function (document) {
-    var canvas = document.createElement('canvas');
-    var size = 100;
-    canvas.width = size;
-    canvas.height = size;
-    var ctx = canvas.getContext('2d');
-    if (!ctx) {
-        return Promise.reject(false);
-    }
-    ctx.fillStyle = 'rgb(0, 255, 0)';
-    ctx.fillRect(0, 0, size, size);
-    var img = new Image();
-    var greenImageSrc = canvas.toDataURL();
-    img.src = greenImageSrc;
-    var svg = createForeignObjectSVG(size, size, 0, 0, img);
-    ctx.fillStyle = 'red';
-    ctx.fillRect(0, 0, size, size);
-    return loadSerializedSVG(svg)
-        .then(function (img) {
-        ctx.drawImage(img, 0, 0);
-        var data = ctx.getImageData(0, 0, size, size).data;
-        ctx.fillStyle = 'red';
-        ctx.fillRect(0, 0, size, size);
-        var node = document.createElement('div');
-        node.style.backgroundImage = "url(".concat(greenImageSrc, ")");
-        node.style.height = "".concat(size, "px");
-        // Firefox 55 does not render inline <img /> tags
-        return isGreenPixel(data)
-            ? loadSerializedSVG(createForeignObjectSVG(size, size, 0, 0, node))
-            : Promise.reject(false);
-    })
-        .then(function (img) {
-        ctx.drawImage(img, 0, 0);
-        // Edge does not render background-images
-        return isGreenPixel(ctx.getImageData(0, 0, size, size).data);
-    })
-        .catch(function () { return false; });
-};
-var createForeignObjectSVG = function (width, height, x, y, node) {
-    var xmlns = 'http://www.w3.org/2000/svg';
-    var svg = document.createElementNS(xmlns, 'svg');
-    var foreignObject = document.createElementNS(xmlns, 'foreignObject');
-    svg.setAttributeNS(null, 'width', width.toString());
-    svg.setAttributeNS(null, 'height', height.toString());
-    foreignObject.setAttributeNS(null, 'width', '100%');
-    foreignObject.setAttributeNS(null, 'height', '100%');
-    foreignObject.setAttributeNS(null, 'x', x.toString());
-    foreignObject.setAttributeNS(null, 'y', y.toString());
-    foreignObject.setAttributeNS(null, 'externalResourcesRequired', 'true');
-    svg.appendChild(foreignObject);
-    foreignObject.appendChild(node);
-    return svg;
-};
-var serializeSvg = function (svg, encoding) {
-    if (encoding === void 0) { encoding = ''; }
-    var svgPrefix = 'data:image/svg+xml';
-    var selializedSvg = new XMLSerializer().serializeToString(svg);
-    var encodedSvg = encoding === 'base64' ? btoa(selializedSvg) : encodeURIComponent(selializedSvg);
-    return "".concat(svgPrefix).concat(encoding && ";".concat(encoding), ",").concat(encodedSvg);
-};
-var INLINE_BASE64$1 = /^data:image\/.*;base64,/i;
-var deserializeSvg = function (svg) {
-    var _a = svg.split(','), inlinedSvg = _a[1];
-    var encodedSvg = INLINE_BASE64$1.test(svg) ? atob(inlinedSvg) : decodeURIComponent(inlinedSvg);
-    var domParser = new DOMParser();
-    var document = domParser.parseFromString(encodedSvg, 'image/svg+xml');
-    var parserError = document.querySelector('parsererror');
-    if (parserError) {
-        // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-        // @ts-ignore: Expected 0-1 arguments, but got 2.
-        throw new Error('Deserialisation failed', { cause: parserError });
-    }
-    var documentElement = document.documentElement;
-    var firstSvgChild = documentElement.firstElementChild;
-    return firstSvgChild && isSVGForeignObjectElement(firstSvgChild)
-        ? documentElement
-        : documentElement;
-};
-var loadSerializedSVG = function (svg) {
-    return new Promise(function (resolve, reject) {
-        var img = new Image();
-        img.onload = function () { return resolve(img); };
-        img.onerror = reject;
-        img.src = serializeSvg(svg, 'charset=utf-8');
-    });
-};
-var FEATURES = {
-    get SUPPORT_RANGE_BOUNDS() {
-        var value = testRangeBounds(document);
-        Object.defineProperty(FEATURES, 'SUPPORT_RANGE_BOUNDS', { value: value });
-        return value;
-    },
-    get SUPPORT_WORD_BREAKING() {
-        var value = FEATURES.SUPPORT_RANGE_BOUNDS && testIOSLineBreak(document);
-        Object.defineProperty(FEATURES, 'SUPPORT_WORD_BREAKING', { value: value });
-        return value;
-    },
-    get SUPPORT_SVG_DRAWING() {
-        var value = testSVG(document);
-        Object.defineProperty(FEATURES, 'SUPPORT_SVG_DRAWING', { value: value });
-        return value;
-    },
-    get SUPPORT_FOREIGNOBJECT_DRAWING() {
-        var value = typeof Array.from === 'function' && typeof window.fetch === 'function'
-            ? testForeignObject(document)
-            : Promise.resolve(false);
-        Object.defineProperty(FEATURES, 'SUPPORT_FOREIGNOBJECT_DRAWING', { value: value });
-        return value;
-    },
-    get SUPPORT_CORS_IMAGES() {
-        var value = testCORS();
-        Object.defineProperty(FEATURES, 'SUPPORT_CORS_IMAGES', { value: value });
-        return value;
-    },
-    get SUPPORT_RESPONSE_TYPE() {
-        var value = testResponseType();
-        Object.defineProperty(FEATURES, 'SUPPORT_RESPONSE_TYPE', { value: value });
-        return value;
-    },
-    get SUPPORT_CORS_XHR() {
-        var value = 'withCredentials' in new XMLHttpRequest();
-        Object.defineProperty(FEATURES, 'SUPPORT_CORS_XHR', { value: value });
-        return value;
-    },
-    get SUPPORT_NATIVE_TEXT_SEGMENTATION() {
-        var value = !!(typeof Intl !== 'undefined' && Intl.Segmenter);
-        Object.defineProperty(FEATURES, 'SUPPORT_NATIVE_TEXT_SEGMENTATION', { value: value });
-        return value;
-    },
-};
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-var cache = {};
-var CacheStorage = /** @class */ (function () {
-    function CacheStorage() {
-    }
-    CacheStorage.getOrigin = function (url) {
-        var link = CacheStorage._link;
-        if (!link) {
-            return 'about:blank';
-        }
-        link.href = url;
-        link.href = link.href; // IE9, LOL! - http://jsfiddle.net/niklasvh/2e48b/
-        return link.protocol + link.hostname + link.port;
-    };
-    CacheStorage.isSameOrigin = function (src) {
-        return CacheStorage.getOrigin(src) === CacheStorage._origin;
-    };
-    CacheStorage.setContext = function (window) {
-        CacheStorage._link = window.document.createElement('a');
-        CacheStorage._origin = CacheStorage.getOrigin(window.location.href);
-    };
-    CacheStorage._origin = 'about:blank';
-    return CacheStorage;
-}());
-/**
- * Insertion/access order of keys in `cache`, oldest first. Kept in sync with
- * `cache` so that LRU eviction can drop the least-recently-used entry.
- */
-var cacheOrder = [];
-var removeFromOrder = function (key) {
-    var i = cacheOrder.indexOf(key);
-    if (i !== -1) {
-        cacheOrder.splice(i, 1);
-    }
-};
-// Mark `key` as most-recently-used (moves it to the end of the order list).
-var touchOrder = function (key) {
-    removeFromOrder(key);
-    cacheOrder.push(key);
-};
-var Cache = /** @class */ (function () {
-    function Cache(context, _options) {
-        this.context = context;
-        this._options = _options;
-    }
-    Cache.prototype.deleteImage = function (src) {
-        if (this.has(src)) {
-            delete cache[src];
-            removeFromOrder(src);
-            return true;
-        }
-        return false;
-    };
-    /**
-     * Removes every entry from the (module-level, shared) image cache.
-     *
-     * Because the cache is global and persists across `html2canvas()` calls, it
-     * grows without bound in long-lived applications (e.g. SPAs) that capture
-     * many screenshots. Call this to reclaim the memory held by cached images.
-     *
-     * Note: the cache is shared, so clearing it affects any other in-flight or
-     * subsequent render that relies on the same entries. Only clear when no
-     * other capture depends on the cached resources.
-     *
-     * @returns the number of entries removed.
-     */
-    Cache.prototype.clear = function () {
-        var keys = Object.keys(cache);
-        for (var _i = 0, keys_1 = keys; _i < keys_1.length; _i++) {
-            var key = keys_1[_i];
-            delete cache[key];
-        }
-        cacheOrder.length = 0;
-        return keys.length;
-    };
-    Cache.prototype.addImage = function (src) {
-        if (this.has(src))
-            return true;
-        if (isBlobImage(src) || isRenderable(src)) {
-            (cache[src] = this.loadImage(src)).catch(function () {
-                // prevent unhandled rejection
-            });
-            touchOrder(src);
-            this._evictIfNeeded();
-            return true;
-        }
-        return false;
-    };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    Cache.prototype.match = function (src) {
-        // Accessing an entry marks it as recently used for LRU purposes.
-        if (src in cache) {
-            touchOrder(src);
-        }
-        return cache[src];
-    };
-    /**
-     * Evicts least-recently-used entries while the cache exceeds maxCacheSize.
-     * No-op when maxCacheSize is undefined or <= 0 (unbounded cache).
-     */
-    Cache.prototype._evictIfNeeded = function () {
-        var max = this._options.maxCacheSize;
-        if (!max || max <= 0) {
-            return;
-        }
-        while (cacheOrder.length > max) {
-            var oldest = cacheOrder.shift();
-            if (oldest !== undefined) {
-                delete cache[oldest];
-            }
-        }
-    };
-    Cache.prototype.isSameOrigin = function (src) {
-        // Allow callers to override the same-origin decision per URL. When the
-        // custom function returns undefined, fall back to the default check.
-        var override = this._options.isResourceSameOrigin;
-        if (override) {
-            var result = override(src);
-            if (typeof result === 'boolean') {
-                return result;
-            }
-        }
-        return CacheStorage.isSameOrigin(src);
-    };
-    Cache.prototype.loadImage = function (key) {
-        return __awaiter(this, void 0, void 0, function () {
-            var resolved_1, isExtensionImage, isSameOrigin, useCORS, useProxy, src;
-            var _this = this;
-            return __generator(this, function (_a) {
-                switch (_a.label) {
-                    case 0:
-                        if (!this._options.imageResolver) return [3 /*break*/, 3];
-                        return [4 /*yield*/, this._options.imageResolver(key)];
-                    case 1:
-                        resolved_1 = _a.sent();
-                        if (!(resolved_1 != null)) return [3 /*break*/, 3];
-                        return [4 /*yield*/, new Promise(function (resolve, reject) {
-                                var img = new Image();
-                                img.onload = function () { return resolve(img); };
-                                img.onerror = reject;
-                                img.src = resolved_1;
-                                if (img.complete === true) {
-                                    setTimeout(function () { return resolve(img); }, 500);
-                                }
-                                if (_this._options.imageTimeout > 0) {
-                                    setTimeout(function () { return reject("Timed out (".concat(_this._options.imageTimeout, "ms) loading image")); }, _this._options.imageTimeout);
-                                }
-                            })];
-                    case 2: return [2 /*return*/, _a.sent()];
-                    case 3:
-                        isExtensionImage = key.startsWith('chrome-extension://');
-                        isSameOrigin = this.isSameOrigin(key) || isExtensionImage;
-                        useCORS = !isInlineImage(key) && this._options.useCORS === true && FEATURES.SUPPORT_CORS_IMAGES && !isSameOrigin;
-                        useProxy = !isInlineImage(key) &&
-                            !isSameOrigin &&
-                            !isBlobImage(key) &&
-                            typeof this._options.proxy === 'string' &&
-                            FEATURES.SUPPORT_CORS_XHR &&
-                            !useCORS &&
-                            !isExtensionImage;
-                        if (!isSameOrigin &&
-                            this._options.allowTaint === false &&
-                            !isInlineImage(key) &&
-                            !isBlobImage(key) &&
-                            !useProxy &&
-                            !useCORS) {
-                            return [2 /*return*/];
-                        }
-                        src = key;
-                        if (!useProxy) return [3 /*break*/, 5];
-                        return [4 /*yield*/, this.proxy(src)];
-                    case 4:
-                        src = _a.sent();
-                        _a.label = 5;
-                    case 5:
-                        this.context.logger.debug("Added image ".concat(key.substring(0, 256)));
-                        return [4 /*yield*/, new Promise(function (resolve, reject) {
-                                var img = new Image();
-                                img.onload = function () { return resolve(img); };
-                                img.onerror = reject;
-                                //ios safari 10.3 taints canvas with data urls unless crossOrigin is set to anonymous
-                                if (isInlineImage(src) || isInlineBase64Image(src) || useCORS) {
-                                    img.crossOrigin = 'anonymous';
-                                }
-                                if (!isInlineImage(src) && useCORS) {
-                                    // in chrome if the image loaded before without crossorigin it will be cached and used later even if the next usage has crossorigin
-                                    // it will fail with CORS error, add a random query parameter just to prevent the chrome from using the cached image
-                                    // see more info about the chrome issue in this link: https://stackoverflow.com/a/49503414
-                                    src = src + (src.includes('?') ? '&' : '?') + "cors=".concat(Math.random());
-                                }
-                                img.src = src;
-                                if (img.complete === true) {
-                                    // Inline XML images may fail to parse, throwing an Error later on
-                                    setTimeout(function () { return resolve(img); }, 500);
-                                }
-                                if (_this._options.imageTimeout > 0) {
-                                    setTimeout(function () { return reject("Timed out (".concat(_this._options.imageTimeout, "ms) loading image")); }, _this._options.imageTimeout);
-                                }
-                            })];
-                    case 6: return [2 /*return*/, _a.sent()];
-                }
-            });
-        });
-    };
-    Cache.prototype.has = function (key) {
-        return key in cache;
-    };
-    Cache.prototype.keys = function () {
-        return Promise.resolve(Object.keys(cache));
-    };
-    Cache.prototype.proxy = function (src) {
-        var _this = this;
-        var proxy = this._options.proxy;
-        if (!proxy) {
-            throw new Error('No proxy defined');
-        }
-        var key = src.substring(0, 256);
-        return new Promise(function (resolve, reject) {
-            var responseType = FEATURES.SUPPORT_RESPONSE_TYPE ? 'blob' : 'text';
-            var xhr = new XMLHttpRequest();
-            xhr.onload = function () {
-                if (xhr.status === 200) {
-                    if (responseType === 'text') {
-                        resolve(xhr.response);
-                    }
-                    else {
-                        var reader_1 = new FileReader();
-                        reader_1.addEventListener('load', function () { return resolve(reader_1.result); }, false);
-                        reader_1.addEventListener('error', function (e) { return reject(e); }, false);
-                        reader_1.readAsDataURL(xhr.response);
-                    }
-                }
-                else {
-                    reject("Failed to proxy resource ".concat(key, " with status code ").concat(xhr.status));
-                }
-            };
-            xhr.onerror = reject;
-            var queryString = proxy.includes('?') ? '&' : '?';
-            xhr.open('GET', "".concat(proxy).concat(queryString, "url=").concat(encodeURIComponent(src), "&responseType=").concat(responseType));
-            if (responseType !== 'text' && xhr instanceof XMLHttpRequest) {
-                xhr.responseType = responseType;
-            }
-            if (_this._options.imageTimeout) {
-                var timeout_1 = _this._options.imageTimeout;
-                xhr.timeout = timeout_1;
-                xhr.ontimeout = function () { return reject("Timed out (".concat(timeout_1, "ms) proxying ").concat(key)); };
-            }
-            xhr.send();
-        });
-    };
-    return Cache;
-}());
-var INLINE_SVG = /^data:image\/svg\+xml/i;
-var INLINE_BASE64 = /^data:image\/.*;base64,/i;
-var INLINE_IMG = /^data:image\/.*/i;
-var isRenderable = function (src) { return FEATURES.SUPPORT_SVG_DRAWING || !isSVG(src); };
-var isInlineImage = function (src) { return INLINE_IMG.test(src); };
-var isInlineBase64Image = function (src) { return INLINE_BASE64.test(src); };
-var isBlobImage = function (src) { return src.slice(0, 4) === 'blob'; };
-var isSVG = function (src) { return src.slice(-3).toLowerCase() === 'svg' || INLINE_SVG.test(src); };
-
-var Logger = /** @class */ (function () {
-    function Logger(_a) {
-        var id = _a.id, enabled = _a.enabled;
-        this.id = id;
-        this.enabled = enabled;
-        this.start = Date.now();
-    }
-    Logger.prototype.debug = function () {
-        var args = [];
-        for (var _i = 0; _i < arguments.length; _i++) {
-            args[_i] = arguments[_i];
-        }
-        if (this.enabled) {
-            if (typeof window !== 'undefined' && window.console && typeof console.debug === 'function') {
-                console.debug.apply(console, __spreadArray([this.id, "".concat(this.getTime(), "ms")], args, false));
-            }
-            else {
-                this.info.apply(this, args);
-            }
-        }
-    };
-    Logger.prototype.getTime = function () {
-        return Date.now() - this.start;
-    };
-    Logger.prototype.info = function () {
-        var args = [];
-        for (var _i = 0; _i < arguments.length; _i++) {
-            args[_i] = arguments[_i];
-        }
-        if (this.enabled) {
-            if (typeof window !== 'undefined' && window.console && typeof console.info === 'function') {
-                console.info.apply(console, __spreadArray([this.id, "".concat(this.getTime(), "ms")], args, false));
-            }
-        }
-    };
-    Logger.prototype.warn = function () {
-        var args = [];
-        for (var _i = 0; _i < arguments.length; _i++) {
-            args[_i] = arguments[_i];
-        }
-        if (this.enabled) {
-            if (typeof window !== 'undefined' && window.console && typeof console.warn === 'function') {
-                console.warn.apply(console, __spreadArray([this.id, "".concat(this.getTime(), "ms")], args, false));
-            }
-            else {
-                this.info.apply(this, args);
-            }
-        }
-    };
-    Logger.prototype.error = function () {
-        var args = [];
-        for (var _i = 0; _i < arguments.length; _i++) {
-            args[_i] = arguments[_i];
-        }
-        if (this.enabled) {
-            if (typeof window !== 'undefined' && window.console && typeof console.error === 'function') {
-                console.error.apply(console, __spreadArray([this.id, "".concat(this.getTime(), "ms")], args, false));
-            }
-            else {
-                this.info.apply(this, args);
-            }
-        }
-    };
-    Logger.instances = {};
-    return Logger;
-}());
-
-/** Default weights — render gets the lion's share because it has per-element events. */
-var DEFAULT_PROGRESS_WEIGHTS = {
-    clone: 1,
-    parse: 1,
-    render: 8,
-};
-/**
- * Builds `ProgressThresholds` from a (possibly partial) `ProgressWeights`
- * object, merging in `DEFAULT_PROGRESS_WEIGHTS` for any missing fields.
- */
-function buildProgressThresholds(weights) {
-    var w = __assign(__assign({}, DEFAULT_PROGRESS_WEIGHTS), weights);
-    // Guard against zero or negative values.
-    var clone = Math.max(0, w.clone);
-    var parse = Math.max(0, w.parse);
-    var render = Math.max(0, w.render);
-    var total = clone + parse + render;
-    if (total === 0) {
-        // Degenerate: all zero — fall back to defaults.
-        return { cloneEnd: 10, parseEnd: 20 };
-    }
-    var cloneEnd = (clone / total) * 95; // cap at 95 to leave room for the 'end' event
-    var parseEnd = ((clone + parse) / total) * 95;
-    return {
-        cloneEnd: Math.round(cloneEnd),
-        parseEnd: Math.round(parseEnd),
-    };
-}
-/**
- * Relative position (0..1) of each clone sub-step within the clone band.
- * These are rough estimates of how far through cloning each milestone is;
- * they only drive the progress bar, not any timing logic.
- */
-var CLONE_STEP_FRACTION = {
-    'dom-cloned': 0.25,
-    'html-written': 0.4,
-    'iframe-loaded': 0.75,
-    'fonts-ready': 0.9,
-    'images-ready': 0.95,
-    'onclone-done': 1,
-};
-/**
- * Maps a clone sub-step to an absolute percentage within the `[0, cloneEnd]`
- * band, so sub-events advance the bar smoothly during the (often long) clone
- * phase instead of jumping straight to `cloneEnd`.
- */
-function cloneStepPercentage(step, cloneEnd) {
-    return CLONE_STEP_FRACTION[step] * cloneEnd;
-}
-// ---------------------------------------------------------------------------
-// Node counting helper
-// ---------------------------------------------------------------------------
-/**
- * Counts the total number of renderable nodes in a StackingContext tree.
- * This is used upfront to compute per-element percentages during rendering.
- */
-function countStackingContextNodes(stack) {
-    var count = 1; // the root element itself
-    for (var _i = 0, _a = stack.negativeZIndex; _i < _a.length; _i++) {
-        var child = _a[_i];
-        count += countStackingContextNodes(child);
-    }
-    for (var _b = 0, _c = stack.nonInlineLevel; _b < _c.length; _b++) {
-        _c[_b];
-        count += 1; // renderNode (leaf, not a stack)
-    }
-    for (var _d = 0, _e = stack.nonPositionedFloats; _d < _e.length; _d++) {
-        var child = _e[_d];
-        count += countStackingContextNodes(child);
-    }
-    for (var _f = 0, _g = stack.nonPositionedInlineLevel; _f < _g.length; _f++) {
-        var child = _g[_f];
-        count += countStackingContextNodes(child);
-    }
-    for (var _h = 0, _j = stack.inlineLevel; _h < _j.length; _h++) {
-        _j[_h];
-        count += 1; // renderNode (leaf)
-    }
-    for (var _k = 0, _l = stack.zeroOrAutoZIndexOrTransformedOrOpacity; _k < _l.length; _k++) {
-        var child = _l[_k];
-        count += countStackingContextNodes(child);
-    }
-    for (var _m = 0, _o = stack.positiveZIndex; _m < _o.length; _m++) {
-        var child = _o[_m];
-        count += countStackingContextNodes(child);
-    }
-    return count;
-}
-
-var Context = /** @class */ (function () {
-    function Context(options, windowBounds) {
-        var _a;
-        this.windowBounds = windowBounds;
-        this.instanceName = "#".concat(Context.instanceCount++);
-        this._progressStartTime = 0;
-        this.logger = new Logger({ id: this.instanceName, enabled: options.logging });
-        this.cache = (_a = options.cache) !== null && _a !== void 0 ? _a : new Cache(this, options);
-        this._onError = options.onError;
-        this._onProgress = options.onProgress;
-        this._progressStartTime = Date.now();
-        this.progressThresholds = buildProgressThresholds(options.progressWeights);
-    }
-    /**
-     * Logs an error and notifies the `onError` callback (if provided).
-     * Use this instead of `logger.error` for recoverable resource failures that
-     * callers may want to observe.
-     */
-    Context.prototype.error = function (message, error) {
-        var _a;
-        (_a = this.logger).error.apply(_a, __spreadArray([message], (error !== undefined ? [error] : []), false));
-        if (this._onError) {
-            var err = error instanceof Error ? error : new Error(message);
-            this._onError(err);
-        }
-    };
-    /**
-     * Fires the `onProgress` callback (if provided) with the supplied event data.
-     * Safe to call even when no callback is registered.
-     */
-    Context.prototype.progress = function (state, phase, percentage, extra) {
-        if (!this._onProgress) {
-            return;
-        }
-        var event = __assign({ state: state, phase: phase, percentage: Math.min(100, Math.max(0, Math.round(percentage))), elapsedMs: Date.now() - this._progressStartTime }, extra);
-        try {
-            this._onProgress(event);
-        }
-        catch (_e) {
-            // Never let a user callback crash the renderer.
-        }
-    };
-    Context.instanceCount = 1;
-    return Context;
-}());
-
-var CounterState = /** @class */ (function () {
-    function CounterState() {
-        this.counters = {};
-    }
-    CounterState.prototype.getCounterValue = function (name) {
-        var counter = this.counters[name];
-        if (counter && counter.length) {
-            return counter[counter.length - 1];
-        }
-        return 1;
-    };
-    CounterState.prototype.getCounterValues = function (name) {
-        var counter = this.counters[name];
-        return counter ? counter : [];
-    };
-    CounterState.prototype.pop = function (counters) {
-        var _this = this;
-        counters.forEach(function (counter) { return _this.counters[counter].pop(); });
-    };
-    CounterState.prototype.parse = function (style) {
-        var _this = this;
-        var counterIncrement = style.counterIncrement;
-        var counterReset = style.counterReset;
-        var canReset = true;
-        if (counterIncrement !== null) {
-            counterIncrement.forEach(function (entry) {
-                var counter = _this.counters[entry.counter];
-                if (counter && entry.increment !== 0) {
-                    canReset = false;
-                    if (!counter.length) {
-                        counter.push(1);
-                    }
-                    counter[Math.max(0, counter.length - 1)] += entry.increment;
-                }
-            });
-        }
-        var counterNames = [];
-        if (canReset) {
-            counterReset.forEach(function (entry) {
-                var counter = _this.counters[entry.counter];
-                counterNames.push(entry.counter);
-                if (!counter) {
-                    counter = _this.counters[entry.counter] = [];
-                }
-                counter.push(entry.reset);
-            });
-        }
-        return counterNames;
-    };
-    return CounterState;
-}());
-var ROMAN_UPPER = {
-    integers: [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1],
-    values: ['M', 'CM', 'D', 'CD', 'C', 'XC', 'L', 'XL', 'X', 'IX', 'V', 'IV', 'I'],
-};
-var ARMENIAN = {
-    integers: [
-        9000, 8000, 7000, 6000, 5000, 4000, 3000, 2000, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100, 90, 80, 70,
-        60, 50, 40, 30, 20, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1,
-    ],
-    values: [
-        'Ք',
-        'Փ',
-        'Ւ',
-        'Ց',
-        'Ր',
-        'Տ',
-        'Վ',
-        'Ս',
-        'Ռ',
-        'Ջ',
-        'Պ',
-        'Չ',
-        'Ո',
-        'Շ',
-        'Ն',
-        'Յ',
-        'Մ',
-        'Ճ',
-        'Ղ',
-        'Ձ',
-        'Հ',
-        'Կ',
-        'Ծ',
-        'Խ',
-        'Լ',
-        'Ի',
-        'Ժ',
-        'Թ',
-        'Ը',
-        'Է',
-        'Զ',
-        'Ե',
-        'Դ',
-        'Գ',
-        'Բ',
-        'Ա',
-    ],
-};
-var HEBREW = {
-    integers: [
-        10000, 9000, 8000, 7000, 6000, 5000, 4000, 3000, 2000, 1000, 400, 300, 200, 100, 90, 80, 70, 60, 50, 40, 30, 20,
-        19, 18, 17, 16, 15, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1,
-    ],
-    values: [
-        'י׳',
-        'ט׳',
-        'ח׳',
-        'ז׳',
-        'ו׳',
-        'ה׳',
-        'ד׳',
-        'ג׳',
-        'ב׳',
-        'א׳',
-        'ת',
-        'ש',
-        'ר',
-        'ק',
-        'צ',
-        'פ',
-        'ע',
-        'ס',
-        'נ',
-        'מ',
-        'ל',
-        'כ',
-        'יט',
-        'יח',
-        'יז',
-        'טז',
-        'טו',
-        'י',
-        'ט',
-        'ח',
-        'ז',
-        'ו',
-        'ה',
-        'ד',
-        'ג',
-        'ב',
-        'א',
-    ],
-};
-var GEORGIAN = {
-    integers: [
-        10000, 9000, 8000, 7000, 6000, 5000, 4000, 3000, 2000, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100, 90,
-        80, 70, 60, 50, 40, 30, 20, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1,
-    ],
-    values: [
-        'ჵ',
-        'ჰ',
-        'ჯ',
-        'ჴ',
-        'ხ',
-        'ჭ',
-        'წ',
-        'ძ',
-        'ც',
-        'ჩ',
-        'შ',
-        'ყ',
-        'ღ',
-        'ქ',
-        'ფ',
-        'ჳ',
-        'ტ',
-        'ს',
-        'რ',
-        'ჟ',
-        'პ',
-        'ო',
-        'ჲ',
-        'ნ',
-        'მ',
-        'ლ',
-        'კ',
-        'ი',
-        'თ',
-        'ჱ',
-        'ზ',
-        'ვ',
-        'ე',
-        'დ',
-        'გ',
-        'ბ',
-        'ა',
-    ],
-};
-var createAdditiveCounter = function (value, min, max, symbols, fallback, suffix) {
-    if (value < min || value > max) {
-        return createCounterText(value, fallback, suffix.length > 0);
-    }
-    return (symbols.integers.reduce(function (string, integer, index) {
-        while (value >= integer) {
-            value -= integer;
-            string += symbols.values[index];
-        }
-        return string;
-    }, '') + suffix);
-};
-var createCounterStyleWithSymbolResolver = function (value, codePointRangeLength, isNumeric, resolver) {
-    var string = '';
-    do {
-        if (!isNumeric) {
-            value--;
-        }
-        string = resolver(value) + string;
-        value /= codePointRangeLength;
-    } while (value * codePointRangeLength >= codePointRangeLength);
-    return string;
-};
-var createCounterStyleFromRange = function (value, codePointRangeStart, codePointRangeEnd, isNumeric, suffix) {
-    var codePointRangeLength = codePointRangeEnd - codePointRangeStart + 1;
-    return ((value < 0 ? '-' : '') +
-        (createCounterStyleWithSymbolResolver(Math.abs(value), codePointRangeLength, isNumeric, function (codePoint) {
-            return fromCodePoint(Math.floor(codePoint % codePointRangeLength) + codePointRangeStart);
-        }) +
-            suffix));
-};
-var createCounterStyleFromSymbols = function (value, symbols, suffix) {
-    if (suffix === void 0) { suffix = '. '; }
-    var codePointRangeLength = symbols.length;
-    return (createCounterStyleWithSymbolResolver(Math.abs(value), codePointRangeLength, false, function (codePoint) { return symbols[Math.floor(codePoint % codePointRangeLength)]; }) + suffix);
-};
-var CJK_ZEROS = 1 << 0;
-var CJK_TEN_COEFFICIENTS = 1 << 1;
-var CJK_TEN_HIGH_COEFFICIENTS = 1 << 2;
-var CJK_HUNDRED_COEFFICIENTS = 1 << 3;
-var createCJKCounter = function (value, numbers, multipliers, negativeSign, suffix, flags) {
-    if (value < -9999 || value > 9999) {
-        return createCounterText(value, 4 /* LIST_STYLE_TYPE.CJK_DECIMAL */, suffix.length > 0);
-    }
-    var tmp = Math.abs(value);
-    var string = suffix;
-    if (tmp === 0) {
-        return numbers[0] + string;
-    }
-    for (var digit = 0; tmp > 0 && digit <= 4; digit++) {
-        var coefficient = tmp % 10;
-        if (coefficient === 0 && contains(flags, CJK_ZEROS) && string !== '') {
-            string = numbers[coefficient] + string;
-        }
-        else if (coefficient > 1 ||
-            (coefficient === 1 && digit === 0) ||
-            (coefficient === 1 && digit === 1 && contains(flags, CJK_TEN_COEFFICIENTS)) ||
-            (coefficient === 1 && digit === 1 && contains(flags, CJK_TEN_HIGH_COEFFICIENTS) && value > 100) ||
-            (coefficient === 1 && digit > 1 && contains(flags, CJK_HUNDRED_COEFFICIENTS))) {
-            string = numbers[coefficient] + (digit > 0 ? multipliers[digit - 1] : '') + string;
-        }
-        else if (coefficient === 1 && digit > 0) {
-            string = multipliers[digit - 1] + string;
-        }
-        tmp = Math.floor(tmp / 10);
-    }
-    return (value < 0 ? negativeSign : '') + string;
-};
-var CHINESE_INFORMAL_MULTIPLIERS = '十百千萬';
-var CHINESE_FORMAL_MULTIPLIERS = '拾佰仟萬';
-var JAPANESE_NEGATIVE = 'マイナス';
-var KOREAN_NEGATIVE = '마이너스';
-var createCounterText = function (value, type, appendSuffix) {
-    var defaultSuffix = appendSuffix ? '. ' : '';
-    var cjkSuffix = appendSuffix ? '、' : '';
-    var koreanSuffix = appendSuffix ? ', ' : '';
-    var spaceSuffix = appendSuffix ? ' ' : '';
-    switch (type) {
-        case 0 /* LIST_STYLE_TYPE.DISC */:
-            return '•' + spaceSuffix;
-        case 1 /* LIST_STYLE_TYPE.CIRCLE */:
-            return '◦' + spaceSuffix;
-        case 2 /* LIST_STYLE_TYPE.SQUARE */:
-            return '◾' + spaceSuffix;
-        case 5 /* LIST_STYLE_TYPE.DECIMAL_LEADING_ZERO */:
-            var string = createCounterStyleFromRange(value, 48, 57, true, defaultSuffix);
-            return string.length < 4 ? "0".concat(string) : string;
-        case 4 /* LIST_STYLE_TYPE.CJK_DECIMAL */:
-            return createCounterStyleFromSymbols(value, '〇一二三四五六七八九', cjkSuffix);
-        case 6 /* LIST_STYLE_TYPE.LOWER_ROMAN */:
-            return createAdditiveCounter(value, 1, 3999, ROMAN_UPPER, 3 /* LIST_STYLE_TYPE.DECIMAL */, defaultSuffix).toLowerCase();
-        case 7 /* LIST_STYLE_TYPE.UPPER_ROMAN */:
-            return createAdditiveCounter(value, 1, 3999, ROMAN_UPPER, 3 /* LIST_STYLE_TYPE.DECIMAL */, defaultSuffix);
-        case 8 /* LIST_STYLE_TYPE.LOWER_GREEK */:
-            return createCounterStyleFromRange(value, 945, 969, false, defaultSuffix);
-        case 9 /* LIST_STYLE_TYPE.LOWER_ALPHA */:
-            return createCounterStyleFromRange(value, 97, 122, false, defaultSuffix);
-        case 10 /* LIST_STYLE_TYPE.UPPER_ALPHA */:
-            return createCounterStyleFromRange(value, 65, 90, false, defaultSuffix);
-        case 11 /* LIST_STYLE_TYPE.ARABIC_INDIC */:
-            return createCounterStyleFromRange(value, 1632, 1641, true, defaultSuffix);
-        case 12 /* LIST_STYLE_TYPE.ARMENIAN */:
-        case 50 /* LIST_STYLE_TYPE.UPPER_ARMENIAN */:
-            return createAdditiveCounter(value, 1, 9999, ARMENIAN, 3 /* LIST_STYLE_TYPE.DECIMAL */, defaultSuffix);
-        case 36 /* LIST_STYLE_TYPE.LOWER_ARMENIAN */:
-            return createAdditiveCounter(value, 1, 9999, ARMENIAN, 3 /* LIST_STYLE_TYPE.DECIMAL */, defaultSuffix).toLowerCase();
-        case 13 /* LIST_STYLE_TYPE.BENGALI */:
-            return createCounterStyleFromRange(value, 2534, 2543, true, defaultSuffix);
-        case 14 /* LIST_STYLE_TYPE.CAMBODIAN */:
-        case 31 /* LIST_STYLE_TYPE.KHMER */:
-            return createCounterStyleFromRange(value, 6112, 6121, true, defaultSuffix);
-        case 15 /* LIST_STYLE_TYPE.CJK_EARTHLY_BRANCH */:
-            return createCounterStyleFromSymbols(value, '子丑寅卯辰巳午未申酉戌亥', cjkSuffix);
-        case 16 /* LIST_STYLE_TYPE.CJK_HEAVENLY_STEM */:
-            return createCounterStyleFromSymbols(value, '甲乙丙丁戊己庚辛壬癸', cjkSuffix);
-        case 17 /* LIST_STYLE_TYPE.CJK_IDEOGRAPHIC */:
-        case 49 /* LIST_STYLE_TYPE.TRAD_CHINESE_INFORMAL */:
-            return createCJKCounter(value, '零一二三四五六七八九', CHINESE_INFORMAL_MULTIPLIERS, '負', cjkSuffix, CJK_TEN_COEFFICIENTS | CJK_TEN_HIGH_COEFFICIENTS | CJK_HUNDRED_COEFFICIENTS);
-        case 48 /* LIST_STYLE_TYPE.TRAD_CHINESE_FORMAL */:
-            return createCJKCounter(value, '零壹貳參肆伍陸柒捌玖', CHINESE_FORMAL_MULTIPLIERS, '負', cjkSuffix, CJK_ZEROS | CJK_TEN_COEFFICIENTS | CJK_TEN_HIGH_COEFFICIENTS | CJK_HUNDRED_COEFFICIENTS);
-        case 43 /* LIST_STYLE_TYPE.SIMP_CHINESE_INFORMAL */:
-            return createCJKCounter(value, '零一二三四五六七八九', CHINESE_INFORMAL_MULTIPLIERS, '负', cjkSuffix, CJK_TEN_COEFFICIENTS | CJK_TEN_HIGH_COEFFICIENTS | CJK_HUNDRED_COEFFICIENTS);
-        case 42 /* LIST_STYLE_TYPE.SIMP_CHINESE_FORMAL */:
-            return createCJKCounter(value, '零壹贰叁肆伍陆柒捌玖', CHINESE_FORMAL_MULTIPLIERS, '负', cjkSuffix, CJK_ZEROS | CJK_TEN_COEFFICIENTS | CJK_TEN_HIGH_COEFFICIENTS | CJK_HUNDRED_COEFFICIENTS);
-        case 27 /* LIST_STYLE_TYPE.JAPANESE_INFORMAL */:
-            return createCJKCounter(value, '〇一二三四五六七八九', '十百千万', JAPANESE_NEGATIVE, cjkSuffix, 0);
-        case 26 /* LIST_STYLE_TYPE.JAPANESE_FORMAL */:
-            return createCJKCounter(value, '零壱弐参四伍六七八九', '拾百千万', JAPANESE_NEGATIVE, cjkSuffix, CJK_ZEROS | CJK_TEN_COEFFICIENTS | CJK_TEN_HIGH_COEFFICIENTS);
-        case 32 /* LIST_STYLE_TYPE.KOREAN_HANGUL_FORMAL */:
-            return createCJKCounter(value, '영일이삼사오육칠팔구', '십백천만', KOREAN_NEGATIVE, koreanSuffix, CJK_ZEROS | CJK_TEN_COEFFICIENTS | CJK_TEN_HIGH_COEFFICIENTS);
-        case 34 /* LIST_STYLE_TYPE.KOREAN_HANJA_INFORMAL */:
-            return createCJKCounter(value, '零一二三四五六七八九', '十百千萬', KOREAN_NEGATIVE, koreanSuffix, 0);
-        case 33 /* LIST_STYLE_TYPE.KOREAN_HANJA_FORMAL */:
-            return createCJKCounter(value, '零壹貳參四五六七八九', '拾百千', KOREAN_NEGATIVE, koreanSuffix, CJK_ZEROS | CJK_TEN_COEFFICIENTS | CJK_TEN_HIGH_COEFFICIENTS);
-        case 18 /* LIST_STYLE_TYPE.DEVANAGARI */:
-            return createCounterStyleFromRange(value, 0x966, 0x96f, true, defaultSuffix);
-        case 20 /* LIST_STYLE_TYPE.GEORGIAN */:
-            return createAdditiveCounter(value, 1, 19999, GEORGIAN, 3 /* LIST_STYLE_TYPE.DECIMAL */, defaultSuffix);
-        case 21 /* LIST_STYLE_TYPE.GUJARATI */:
-            return createCounterStyleFromRange(value, 0xae6, 0xaef, true, defaultSuffix);
-        case 22 /* LIST_STYLE_TYPE.GURMUKHI */:
-            return createCounterStyleFromRange(value, 0xa66, 0xa6f, true, defaultSuffix);
-        case 23 /* LIST_STYLE_TYPE.HEBREW */:
-            return createAdditiveCounter(value, 1, 10999, HEBREW, 3 /* LIST_STYLE_TYPE.DECIMAL */, defaultSuffix);
-        case 24 /* LIST_STYLE_TYPE.HIRAGANA */:
-            return createCounterStyleFromSymbols(value, 'あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわゐゑをん');
-        case 25 /* LIST_STYLE_TYPE.HIRAGANA_IROHA */:
-            return createCounterStyleFromSymbols(value, 'いろはにほへとちりぬるをわかよたれそつねならむうゐのおくやまけふこえてあさきゆめみしゑひもせす');
-        case 28 /* LIST_STYLE_TYPE.KANNADA */:
-            return createCounterStyleFromRange(value, 0xce6, 0xcef, true, defaultSuffix);
-        case 29 /* LIST_STYLE_TYPE.KATAKANA */:
-            return createCounterStyleFromSymbols(value, 'アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヰヱヲン', cjkSuffix);
-        case 30 /* LIST_STYLE_TYPE.KATAKANA_IROHA */:
-            return createCounterStyleFromSymbols(value, 'イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセス', cjkSuffix);
-        case 35 /* LIST_STYLE_TYPE.LAO */:
-            return createCounterStyleFromRange(value, 0xed0, 0xed9, true, defaultSuffix);
-        case 38 /* LIST_STYLE_TYPE.MONGOLIAN */:
-            return createCounterStyleFromRange(value, 0x1810, 0x1819, true, defaultSuffix);
-        case 39 /* LIST_STYLE_TYPE.MYANMAR */:
-            return createCounterStyleFromRange(value, 0x1040, 0x1049, true, defaultSuffix);
-        case 40 /* LIST_STYLE_TYPE.ORIYA */:
-            return createCounterStyleFromRange(value, 0xb66, 0xb6f, true, defaultSuffix);
-        case 41 /* LIST_STYLE_TYPE.PERSIAN */:
-            return createCounterStyleFromRange(value, 0x6f0, 0x6f9, true, defaultSuffix);
-        case 44 /* LIST_STYLE_TYPE.TAMIL */:
-            return createCounterStyleFromRange(value, 0xbe6, 0xbef, true, defaultSuffix);
-        case 45 /* LIST_STYLE_TYPE.TELUGU */:
-            return createCounterStyleFromRange(value, 0xc66, 0xc6f, true, defaultSuffix);
-        case 46 /* LIST_STYLE_TYPE.THAI */:
-            return createCounterStyleFromRange(value, 0xe50, 0xe59, true, defaultSuffix);
-        case 47 /* LIST_STYLE_TYPE.TIBETAN */:
-            return createCounterStyleFromRange(value, 0xf20, 0xf29, true, defaultSuffix);
-        case 51 /* LIST_STYLE_TYPE.DISCLOSURE_OPEN */:
-            return '\u25BE'; // ▾ (down-pointing small triangle)
-        case 52 /* LIST_STYLE_TYPE.DISCLOSURE_CLOSED */:
-            return '\u25B8'; // ▸ (right-pointing small triangle)
-        case 3 /* LIST_STYLE_TYPE.DECIMAL */:
-        default:
-            return createCounterStyleFromRange(value, 48, 57, true, defaultSuffix);
-    }
 };
 
 var IGNORE_ATTRIBUTE = 'data-html2canvas-ignore';
