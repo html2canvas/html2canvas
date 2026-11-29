@@ -1,9 +1,6 @@
-import { fromCodePoint, LineBreaker, toCodePoints } from 'css-line-break';
-import { splitGraphemes } from 'text-segmentation';
 import { Context } from '../../core/context';
 import { FEATURES } from '../../core/features';
 import { CSSParsedDeclaration } from '../index';
-import { OVERFLOW_WRAP } from '../property-descriptors/overflow-wrap';
 import { Bounds, parseBounds } from './bounds';
 
 export class TextBounds {
@@ -96,63 +93,15 @@ const createRange = (node: Text, offset: number, length: number): Range => {
 let _reusableRange: Range | null = null;
 
 export const segmentGraphemes = (value: string): string[] => {
-    if (FEATURES.SUPPORT_NATIVE_TEXT_SEGMENTATION) {
-        const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-        return Array.from(segmenter.segment(value)).map(segment => segment.segment);
-    }
-
-    return splitGraphemes(value);
+    const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    return Array.from(segmenter.segment(value)).map(segment => segment.segment);
 };
 
-const segmentWords = (value: string, styles: CSSParsedDeclaration): string[] => {
-    if (FEATURES.SUPPORT_NATIVE_TEXT_SEGMENTATION) {
-        const segmenter = new Intl.Segmenter(undefined, {
-            granularity: 'word',
-        });
-        return Array.from(segmenter.segment(value)).map(segment => segment.segment);
-    }
-
-    return breakWords(value, styles);
+const segmentWords = (value: string): string[] => {
+    const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
+    return Array.from(segmenter.segment(value)).map(segment => segment.segment);
 };
 
 const breakText = (value: string, styles: CSSParsedDeclaration): string[] => {
-    return styles.letterSpacing !== 0 ? segmentGraphemes(value) : segmentWords(value, styles);
-};
-
-// https://drafts.csswg.org/css-text/#word-separator
-const wordSeparators = [0x0020, 0x00a0, 0x1361, 0x10100, 0x10101, 0x1039, 0x1091];
-
-const breakWords = (str: string, styles: CSSParsedDeclaration): string[] => {
-    const breaker = LineBreaker(str, {
-        lineBreak: styles.lineBreak,
-        wordBreak: styles.overflowWrap === OVERFLOW_WRAP.BREAK_WORD ? 'break-word' : styles.wordBreak,
-    });
-
-    const words = [];
-    let bk;
-
-    while (!(bk = breaker.next()).done) {
-        if (bk.value) {
-            const value = bk.value.slice();
-            const codePoints = toCodePoints(value);
-            let word = '';
-            codePoints.forEach(codePoint => {
-                if (wordSeparators.indexOf(codePoint) === -1) {
-                    word += fromCodePoint(codePoint);
-                } else {
-                    if (word.length) {
-                        words.push(word);
-                    }
-                    words.push(fromCodePoint(codePoint));
-                    word = '';
-                }
-            });
-
-            if (word.length) {
-                words.push(word);
-            }
-        }
-    }
-
-    return words;
+    return styles.letterSpacing !== 0 ? segmentGraphemes(value) : segmentWords(value);
 };

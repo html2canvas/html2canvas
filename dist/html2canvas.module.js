@@ -3,7 +3,6 @@
  * Copyright (c) 2026 Niklas von Hertzen <https://hertzen.com>
  * Released under MIT License
  */
-import { toCodePoints, fromCodePoint, LineBreaker } from 'css-line-break';
 import Color from 'colorjs.io/src/color.js';
 import ColorSpace from 'colorjs.io/src/ColorSpace.js';
 import sRGB from 'colorjs.io/src/spaces/srgb.js';
@@ -22,7 +21,6 @@ import XYZ_D65 from 'colorjs.io/src/spaces/xyz-d65.js';
 import XYZ_D50 from 'colorjs.io/src/spaces/xyz-d50.js';
 import Lab_D65 from 'colorjs.io/src/spaces/lab-d65.js';
 import * as interpolation from 'colorjs.io/src/interpolation.js';
-import { splitGraphemes } from 'text-segmentation';
 
 /******************************************************************************
 Copyright (c) Microsoft Corporation.
@@ -120,6 +118,24 @@ typeof SuppressedError === "function" ? SuppressedError : function (error, suppr
 };
 
 var contains = function (bit, value) { return (bit & value) !== 0; };
+
+/**
+ * Returns the string corresponding to a Unicode code point.
+ * Replaces `fromCodePoint` from css-line-break.
+ * Accepts either a single code point or an array/spread of code points.
+ */
+var fromCodePoint = function () {
+    var codePoints = [];
+    for (var _i = 0; _i < arguments.length; _i++) {
+        codePoints[_i] = arguments[_i];
+    }
+    return String.fromCodePoint.apply(String, codePoints);
+};
+/**
+ * Returns an array of Unicode code points from a string.
+ * Replaces `toCodePoints` from css-line-break.
+ */
+var toCodePoints = function (str) { return Array.from(str, function (c) { return c.codePointAt(0); }); };
 
 // https://www.w3.org/TR/css-syntax-3
 var FLAG_UNRESTRICTED = 1 << 0;
@@ -6431,59 +6447,15 @@ var createRange = function (node, offset, length) {
 };
 var _reusableRange = null;
 var segmentGraphemes = function (value) {
-    if (FEATURES.SUPPORT_NATIVE_TEXT_SEGMENTATION) {
-        var segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-        return Array.from(segmenter.segment(value)).map(function (segment) { return segment.segment; });
-    }
-    return splitGraphemes(value);
+    var segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    return Array.from(segmenter.segment(value)).map(function (segment) { return segment.segment; });
 };
-var segmentWords = function (value, styles) {
-    if (FEATURES.SUPPORT_NATIVE_TEXT_SEGMENTATION) {
-        var segmenter = new Intl.Segmenter(undefined, {
-            granularity: 'word',
-        });
-        return Array.from(segmenter.segment(value)).map(function (segment) { return segment.segment; });
-    }
-    return breakWords(value, styles);
+var segmentWords = function (value) {
+    var segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
+    return Array.from(segmenter.segment(value)).map(function (segment) { return segment.segment; });
 };
 var breakText = function (value, styles) {
-    return styles.letterSpacing !== 0 ? segmentGraphemes(value) : segmentWords(value, styles);
-};
-// https://drafts.csswg.org/css-text/#word-separator
-var wordSeparators = [0x0020, 0x00a0, 0x1361, 0x10100, 0x10101, 0x1039, 0x1091];
-var breakWords = function (str, styles) {
-    var breaker = LineBreaker(str, {
-        lineBreak: styles.lineBreak,
-        wordBreak: styles.overflowWrap === "break-word" /* OVERFLOW_WRAP.BREAK_WORD */ ? 'break-word' : styles.wordBreak,
-    });
-    var words = [];
-    var bk;
-    var _loop_1 = function () {
-        if (bk.value) {
-            var value = bk.value.slice();
-            var codePoints = toCodePoints(value);
-            var word_1 = '';
-            codePoints.forEach(function (codePoint) {
-                if (wordSeparators.indexOf(codePoint) === -1) {
-                    word_1 += fromCodePoint(codePoint);
-                }
-                else {
-                    if (word_1.length) {
-                        words.push(word_1);
-                    }
-                    words.push(fromCodePoint(codePoint));
-                    word_1 = '';
-                }
-            });
-            if (word_1.length) {
-                words.push(word_1);
-            }
-        }
-    };
-    while (!(bk = breaker.next()).done) {
-        _loop_1();
-    }
-    return words;
+    return styles.letterSpacing !== 0 ? segmentGraphemes(value) : segmentWords(value);
 };
 
 var TextContainer = /** @class */ (function () {

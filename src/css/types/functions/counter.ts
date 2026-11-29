@@ -1,5 +1,5 @@
-import { fromCodePoint } from 'css-line-break';
 import { contains } from '../../../core/bitwise';
+import { fromCodePoint } from '../../../core/codepoints';
 import { CSSParsedCounterDeclaration } from '../../index';
 import { LIST_STYLE_TYPE } from '../../property-descriptors/list-style-type';
 
