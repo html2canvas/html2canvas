@@ -2,6 +2,39 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## [1.15.0](https://github.com/html2canvas/html2canvas/compare/v1.14.0...v1.15.0) (2026-11-29)
+
+### Features
+
+- add browser comparison viewer (`tests/visual/compare.html`) ([bd0d954](https://github.com/html2canvas/html2canvas/commit/bd0d954edc3352cc3bdec6e4cea687a1a4eb12e2))
+- add CSS `backdrop-filter` support ([e3054b7](https://github.com/html2canvas/html2canvas/commit/e3054b7ad97be0157c7e688b989490ab51646c46))
+- add CSS `mask` / `mask-image` support ([ee91fac](https://github.com/html2canvas/html2canvas/commit/ee91fac5725ea7d55f52882f704aa933fddf7d58))
+- add CSS `outline` support (`outline-color`/`style`/`width`/`offset`) ([86c0485](https://github.com/html2canvas/html2canvas/commit/86c0485c729c3e3a8f5621a65be18e295081fda1))
+- add `imageResolver` hook to bypass `CORS` restrictions ([3d74a3b](https://github.com/html2canvas/html2canvas/commit/3d74a3bdd1478e2afbd5d95f137b4f2a1dc004db))
+- add `onProgress` rendering callback with phase and clone sub-step events ([a3a37e9](https://github.com/html2canvas/html2canvas/commit/a3a37e9b5178e1a7fa48f9490088a9c822fccd78))
+- support `-webkit-box-reflect` ([9885759](https://github.com/html2canvas/html2canvas/commit/9885759b9734a788bca6376054c58e49c62869c4))
+- support `-webkit-text-fill-color` ([41f8f8b](https://github.com/html2canvas/html2canvas/commit/41f8f8bc2575f9552d47c3154f019b810de08e50))
+- support `accent-color` on checkbox and radio inputs ([ef98b7e](https://github.com/html2canvas/html2canvas/commit/ef98b7e7d227656815a5249352ddb2b34dc57f3e))
+- support `clip-path` `rect()` and `xywh()` shapes ([bfc4042](https://github.com/html2canvas/html2canvas/commit/bfc404259debdfc95a91a3a9a4c8ca0df6ee6582))
+- support `image-set()` and `-webkit-image-set()` ([55c4837](https://github.com/html2canvas/html2canvas/commit/55c4837235c41fe1cce7a130e84f7fc6800b6a8c))
+- support `isolation: isolate` ([738c6b7](https://github.com/html2canvas/html2canvas/commit/738c6b74b19d4d7183fdee74aa8da41debe3c40d))
+- support `text-emphasis` (color, style, position) ([ae181de](https://github.com/html2canvas/html2canvas/commit/ae181de04bacf2bf68ad560c0c18a00a23346573))
+- `text-decoration-skip-ink`, canvas filter fallback for WebKit, decoration positions ([8e51ba7](https://github.com/html2canvas/html2canvas/commit/8e51ba7f845913260c1cd65249aecab293ef3941))
+
+### Bug Fixes
+
+- default underline position and thickness per engine ([c6f9aac](https://github.com/html2canvas/html2canvas/commit/c6f9aacc823ee0f9259a6c11f1cef32af2e05ab7))
+- isolate `FontMetrics` measurement from page CSS ([7bc3da6](https://github.com/html2canvas/html2canvas/commit/7bc3da6dd6e2f82328dbb12bef43fe57ad2df5c6))
+- `line-through` thickness on Firefox, half-pixel offset on Chromium ([a68309a](https://github.com/html2canvas/html2canvas/commit/a68309aa92ae55fd4e0475ef9d22199181928f87))
+- lint errors in `isolation`, `text-emphasis-position` and `canvas-form-renderer` ([f65e63f](https://github.com/html2canvas/html2canvas/commit/f65e63fb83653c7458437d117de98ff564458d9e))
+- offscreen stacks clipped by a preceding sibling's `clip-path` ([fcf80df](https://github.com/html2canvas/html2canvas/commit/fcf80dfea7821434f430bf1f05afd9702c0cd195))
+- resolve lint errors in `mask-mode` and `mask-size` ([981ebb6](https://github.com/html2canvas/html2canvas/commit/981ebb60001c1dfd2d321d6d75deb4a8382381b4))
+- scale blur lengths with the device scale ([e55af89](https://github.com/html2canvas/html2canvas/commit/e55af89ee3852880231b2c4a6f8610d653c75310))
+- text baseline and `line-clamp` clone on WebKit 27 ([7a0bd25](https://github.com/html2canvas/html2canvas/commit/7a0bd25a95fb2557aed89211395a382b781c0ff8))
+- text decorations in sideways writing modes ([4c60c02](https://github.com/html2canvas/html2canvas/commit/4c60c02e6e5a9d22a28c93af598e03c936ab207f))
+- `text-decoration` propagation, proportional thickness and `text-shadow` support ([f7ee00b](https://github.com/html2canvas/html2canvas/commit/f7ee00b41b2451620089947c6c397ea82030ef48))
+- `text-emphasis` mark glyphs and placement ([c887933](https://github.com/html2canvas/html2canvas/commit/c887933500032ec1abc01de1ae6769ae2c2e3a1c))
+
 ## [1.14.0](https://github.com/html2canvas/html2canvas/compare/v1.13.0...v1.14.0) (2026-10-19)
 
 ### Features
