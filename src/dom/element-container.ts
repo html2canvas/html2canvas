@@ -4,7 +4,7 @@ import { CSSParsedDeclaration, parse as parseCSSProperty } from '../css/index';
 import { Bounds, parseBounds } from '../css/layout/bounds';
 import { webkitBoxReflect as webkitBoxReflectDescriptor } from '../css/property-descriptors/webkit-box-reflect';
 import { DATA_ATTR_BOX_REFLECT } from './clone-attributes';
-import { isHTMLElementNode } from './node-parser';
+import { isHTMLElementNode } from './node-guards';
 import { TextContainer } from './text-container';
 
 export const enum FLAGS {

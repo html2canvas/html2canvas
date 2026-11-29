@@ -203,7 +203,7 @@ const createContainer = (context: Context, element: Element): ElementContainer =
     }
 
     if (isIFrameElement(element)) {
-        return new IFrameElementContainer(context, element);
+        return new IFrameElementContainer(context, element, parseTree);
     }
 
     if (isProgressElement(element)) {
@@ -245,16 +245,12 @@ const createsStackingContext = (styles: CSSParsedDeclaration): boolean => styles
 
 export const isTextNode = (node: Node): node is Text => node.nodeType === Node.TEXT_NODE;
 export const isElementNode = (node: Node): node is Element => node.nodeType === Node.ELEMENT_NODE;
-export const isHTMLElementNode = (node: Node): node is HTMLElement =>
-    isElementNode(node) && typeof (node as HTMLElement).style !== 'undefined' && !isSVGElementNode(node);
-export const isSVGElementNode = (element: Element): element is SVGElement =>
-    typeof (element as SVGElement).className === 'object';
+export { isHTMLElementNode, isSVGElementNode, isSVGForeignObjectElement } from './node-guards';
 export const isLIElement = (node: Element): node is HTMLLIElement => node.tagName === 'LI';
 export const isOLElement = (node: Element): node is HTMLOListElement => node.tagName === 'OL';
 export const isInputElement = (node: Element): node is HTMLInputElement => node.tagName === 'INPUT';
 export const isHTMLElement = (node: Element): node is HTMLHtmlElement => node.tagName === 'HTML';
 export const isSVGElement = (node: Element): node is SVGSVGElement => node.tagName === 'svg';
-export const isSVGForeignObjectElement = (node: Element): node is SVGSVGElement => node.tagName === 'foreignObject';
 export const isBodyElement = (node: Element): node is HTMLBodyElement => node.tagName === 'BODY';
 export const isCanvasElement = (node: Element): node is HTMLCanvasElement => node.tagName === 'CANVAS';
 export const isVideoElement = (node: Element): node is HTMLVideoElement => node.tagName === 'VIDEO';

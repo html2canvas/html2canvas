@@ -1,4 +1,4 @@
-import { isSVGForeignObjectElement } from '../dom/node-parser';
+import { isSVGForeignObjectElement } from '../dom/node-guards';
 import { fromCodePoint, toCodePoints } from './codepoints';
 
 const testRangeBounds = (document: Document) => {
