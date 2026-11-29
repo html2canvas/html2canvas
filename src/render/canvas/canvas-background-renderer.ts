@@ -58,7 +58,7 @@ import {
     renderRepeat,
     resizeImage,
 } from './canvas-render-state';
-import { createFontStyle, drawTextWithLetterSpacing } from './canvas-text-renderer';
+import { createFontStyle, drawFromContentBottom, drawTextWithLetterSpacing } from './canvas-text-renderer';
 
 /**
  * Stable cache key fragment from processed gradient stops.
@@ -807,8 +807,13 @@ export async function renderBackgroundClipText(state: CanvasRenderState, paint: 
                     textBound.bounds.width,
                 );
                 if (!state.isFirefox) {
-                    maskCtx.textBaseline = 'ideographic';
-                    maskCtx.fillText(textBound.text, rotatedBounds.left, rotatedBounds.top + rotatedBounds.height);
+                    drawFromContentBottom(
+                        maskCtx,
+                        (t, x, y) => maskCtx.fillText(t, x, y),
+                        textBound.text,
+                        rotatedBounds.left,
+                        rotatedBounds.top + rotatedBounds.height,
+                    );
                 } else {
                     maskCtx.textBaseline = 'alphabetic';
                     maskCtx.fillText(textBound.text, rotatedBounds.left, rotatedBounds.top + baseline);
@@ -816,8 +821,9 @@ export async function renderBackgroundClipText(state: CanvasRenderState, paint: 
                 maskCtx.restore();
             } else {
                 if (styles.letterSpacing === 0 && !state.isFirefox) {
-                    maskCtx.textBaseline = 'ideographic';
-                    maskCtx.fillText(
+                    drawFromContentBottom(
+                        maskCtx,
+                        (t, x, y) => maskCtx.fillText(t, x, y),
                         textBound.text,
                         textBound.bounds.left,
                         textBound.bounds.top + textBound.bounds.height,

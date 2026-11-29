@@ -8115,7 +8115,7 @@ var DocumentCloner = /** @class */ (function () {
                 for (var i = 0; i < rules.length; i++) {
                     var rule = rules[i];
                     if (rule && typeof rule.cssText === 'string') {
-                        parts.push(rule.cssText);
+                        parts.push(fixSerializedCss(rule.cssText));
                     }
                 }
                 var style = node.cloneNode(false);
@@ -8850,6 +8850,19 @@ var _inlinePercentageHeight = function (clone, computedStyle, inlineStyle, prope
     // causing child margins to no longer pierce the parent boundary in the iframe.
     // Only inline when the computed value is itself a percentage (handled above) — in that
     // case the browser may resolve it differently in the iframe context.
+};
+/**
+ * Repairs rule serializations that the same browser cannot parse back.
+ *
+ * WebKit 27 serializes `-webkit-line-clamp: 2` as `line-clamp: 2 -webkit-legacy`,
+ * a value it then rejects: the cloned stylesheet silently loses the clamp and the
+ * clone lays out unclamped (taller boxes, full text). Turn it back into the
+ * prefixed declaration, which every engine accepts.
+ */
+var fixSerializedCss = function (cssText) {
+    return cssText.indexOf('-webkit-legacy') === -1
+        ? cssText
+        : cssText.replace(/(^|[\s;{])line-clamp\s*:\s*([^;}!]*?)\s+-webkit-legacy(\s*)(?=[;}!]|$)/g, '$1-webkit-line-clamp: $2$3');
 };
 var copyCSSStyles = function (style, target, onCopyProperty, inlineStyle) {
     // Edge does not provide value for cssText.
@@ -11270,6 +11283,46 @@ function drawTextWithLetterSpacing(ctx, text, x, y, letterSpacing, useStroke) {
         return left + ctx.measureText(letter).width + (isLast ? 0 : letterSpacing - 1);
     }, x);
 }
+var fontDescentCache = new Map();
+/** Descent of the context's current font (content area below the baseline), or null if unknown. */
+function getFontDescent(ctx) {
+    var font = ctx.font;
+    var descent = fontDescentCache.get(font);
+    if (descent === undefined) {
+        descent = null;
+        try {
+            var measured = ctx.measureText('x').fontBoundingBoxDescent;
+            if (typeof measured === 'number' && isFinite(measured)) {
+                descent = measured;
+            }
+        }
+        catch (_a) {
+            // keep null
+        }
+        fontDescentCache.set(font, descent);
+    }
+    return descent;
+}
+/**
+ * Draws `text` with its content area bottom at `bottom` (the bottom of the
+ * text range rect), i.e. the alphabetic baseline at `bottom - fontDescent`.
+ *
+ * This used to draw with `textBaseline = 'ideographic'` at `bottom`, which is
+ * only right when the engine puts the ideographic baseline at the font
+ * descent: true on Chromium, no longer on WebKit 27 (em-box descent instead),
+ * where text ended up 1–4px too low. `ideographic` remains the fallback when
+ * the font metrics are not available.
+ */
+function drawFromContentBottom(ctx, drawText, text, x, bottom) {
+    var descent = getFontDescent(ctx);
+    if (descent === null) {
+        ctx.textBaseline = 'ideographic';
+        drawText(text, x, bottom);
+        return;
+    }
+    ctx.textBaseline = 'alphabetic';
+    drawText(text, x, bottom - descent);
+}
 /**
  * Draws a single text segment, handling vertical writing modes and letter-spacing.
  */
@@ -11312,8 +11365,7 @@ function renderTextWithLetterSpacing(state, text, letterSpacing, baseline, writi
         var rotatedBounds = new Bounds(cx - text.bounds.height / 2, cy - text.bounds.width / 2, text.bounds.height, text.bounds.width);
         var rotatedText = new TextBounds(text.text, rotatedBounds);
         if (letterSpacing === 0 && !state.isFirefox) {
-            state.ctx.textBaseline = 'ideographic';
-            drawText(rotatedText.text, rotatedText.bounds.left, rotatedText.bounds.top + rotatedText.bounds.height);
+            drawFromContentBottom(state.ctx, drawText, rotatedText.text, rotatedText.bounds.left, rotatedText.bounds.top + rotatedText.bounds.height);
         }
         else {
             // letterSpacing !== 0, or Firefox (which needs the baseline offset).
@@ -11326,8 +11378,7 @@ function renderTextWithLetterSpacing(state, text, letterSpacing, baseline, writi
         if (letterSpacing === 0 && !state.isFirefox) {
             // Fixed an issue with characters moving up in non-Firefox.
             // https://github.com/niklasvh/html2canvas/issues/2107#issuecomment-692462900
-            state.ctx.textBaseline = 'ideographic';
-            drawText(text.text, text.bounds.left, text.bounds.top + text.bounds.height);
+            drawFromContentBottom(state.ctx, drawText, text.text, text.bounds.left, text.bounds.top + text.bounds.height);
         }
         else {
             // letterSpacing !== 0, or Firefox (which needs the baseline offset).
@@ -12798,8 +12849,7 @@ function renderBackgroundClipText(state, paint) {
                                 maskCtx.translate(-cx, -cy);
                                 rotatedBounds = new Bounds(cx - textBound.bounds.height / 2, cy - textBound.bounds.width / 2, textBound.bounds.height, textBound.bounds.width);
                                 if (!state.isFirefox) {
-                                    maskCtx.textBaseline = 'ideographic';
-                                    maskCtx.fillText(textBound.text, rotatedBounds.left, rotatedBounds.top + rotatedBounds.height);
+                                    drawFromContentBottom(maskCtx, function (t, x, y) { return maskCtx.fillText(t, x, y); }, textBound.text, rotatedBounds.left, rotatedBounds.top + rotatedBounds.height);
                                 }
                                 else {
                                     maskCtx.textBaseline = 'alphabetic';
@@ -12809,8 +12859,7 @@ function renderBackgroundClipText(state, paint) {
                             }
                             else {
                                 if (styles.letterSpacing === 0 && !state.isFirefox) {
-                                    maskCtx.textBaseline = 'ideographic';
-                                    maskCtx.fillText(textBound.text, textBound.bounds.left, textBound.bounds.top + textBound.bounds.height);
+                                    drawFromContentBottom(maskCtx, function (t, x, y) { return maskCtx.fillText(t, x, y); }, textBound.text, textBound.bounds.left, textBound.bounds.top + textBound.bounds.height);
                                 }
                                 else {
                                     // letterSpacing !== 0, or Firefox (which needs the baseline offset).
@@ -15517,17 +15566,26 @@ function _renderHorizontalListMarker(state, paint, styles, markerFont) {
         var lineTop = container.bounds.top + getAbsoluteValue(container.styles.paddingTop, container.bounds.width) + leading / 2;
         markerY = useIdeographic ? lineTop + lineHeight - leading / 2 : lineTop + baseline;
     }
-    state.ctx.textBaseline = useIdeographic ? 'ideographic' : 'alphabetic';
+    // Same "draw from the content bottom" rule as the text it sits next to.
+    var draw = function (x) {
+        if (useIdeographic) {
+            drawFromContentBottom(state.ctx, function (t, dx, dy) { return state.ctx.fillText(t, dx, dy); }, paint.listValue, x, markerY);
+        }
+        else {
+            state.ctx.textBaseline = 'alphabetic';
+            state.ctx.fillText(paint.listValue, x, markerY);
+        }
+    };
     if (container.styles.listStylePosition === 0 /* LIST_STYLE_POSITION.INSIDE */) {
         // Inside markers are drawn at the start of the content area, left-aligned
         var paddingLeft = getAbsoluteValue(container.styles.paddingLeft, container.bounds.width);
         state.ctx.textAlign = 'left';
-        state.ctx.fillText(paint.listValue, container.bounds.left + paddingLeft, markerY);
+        draw(container.bounds.left + paddingLeft);
     }
     else {
         // Outside markers are drawn to the left of the content area, right-aligned
         state.ctx.textAlign = 'right';
-        state.ctx.fillText(paint.listValue, container.bounds.left, markerY);
+        draw(container.bounds.left);
     }
 }
 

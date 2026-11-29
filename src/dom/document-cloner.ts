@@ -292,7 +292,7 @@ export class DocumentCloner {
                 for (let i = 0; i < rules.length; i++) {
                     const rule = rules[i];
                     if (rule && typeof rule.cssText === 'string') {
-                        parts.push(rule.cssText);
+                        parts.push(fixSerializedCss(rule.cssText));
                     }
                 }
                 const style = node.cloneNode(false) as HTMLStyleElement;
@@ -1120,6 +1120,22 @@ const _inlinePercentageHeight = (
     // Only inline when the computed value is itself a percentage (handled above) — in that
     // case the browser may resolve it differently in the iframe context.
 };
+
+/**
+ * Repairs rule serializations that the same browser cannot parse back.
+ *
+ * WebKit 27 serializes `-webkit-line-clamp: 2` as `line-clamp: 2 -webkit-legacy`,
+ * a value it then rejects: the cloned stylesheet silently loses the clamp and the
+ * clone lays out unclamped (taller boxes, full text). Turn it back into the
+ * prefixed declaration, which every engine accepts.
+ */
+export const fixSerializedCss = (cssText: string): string =>
+    cssText.indexOf('-webkit-legacy') === -1
+        ? cssText
+        : cssText.replace(
+              /(^|[\s;{])line-clamp\s*:\s*([^;}!]*?)\s+-webkit-legacy(\s*)(?=[;}!]|$)/g,
+              '$1-webkit-line-clamp: $2$3',
+          );
 
 export const copyCSSStyles = <T extends HTMLElement | SVGElement>(
     style: CSSStyleDeclaration,

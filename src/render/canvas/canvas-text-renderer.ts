@@ -157,6 +157,54 @@ export function drawTextWithLetterSpacing(
     }, x);
 }
 
+const fontDescentCache = new Map<string, number | null>();
+
+/** Descent of the context's current font (content area below the baseline), or null if unknown. */
+function getFontDescent(ctx: CanvasRenderingContext2D): number | null {
+    const font = ctx.font;
+    let descent = fontDescentCache.get(font);
+    if (descent === undefined) {
+        descent = null;
+        try {
+            const measured = ctx.measureText('x').fontBoundingBoxDescent;
+            if (typeof measured === 'number' && isFinite(measured)) {
+                descent = measured;
+            }
+        } catch {
+            // keep null
+        }
+        fontDescentCache.set(font, descent);
+    }
+    return descent;
+}
+
+/**
+ * Draws `text` with its content area bottom at `bottom` (the bottom of the
+ * text range rect), i.e. the alphabetic baseline at `bottom - fontDescent`.
+ *
+ * This used to draw with `textBaseline = 'ideographic'` at `bottom`, which is
+ * only right when the engine puts the ideographic baseline at the font
+ * descent: true on Chromium, no longer on WebKit 27 (em-box descent instead),
+ * where text ended up 1–4px too low. `ideographic` remains the fallback when
+ * the font metrics are not available.
+ */
+export function drawFromContentBottom(
+    ctx: CanvasRenderingContext2D,
+    drawText: (t: string, x: number, y: number) => void,
+    text: string,
+    x: number,
+    bottom: number,
+): void {
+    const descent = getFontDescent(ctx);
+    if (descent === null) {
+        ctx.textBaseline = 'ideographic';
+        drawText(text, x, bottom);
+        return;
+    }
+    ctx.textBaseline = 'alphabetic';
+    drawText(text, x, bottom - descent);
+}
+
 /**
  * Draws a single text segment, handling vertical writing modes and letter-spacing.
  */
@@ -216,8 +264,13 @@ export function renderTextWithLetterSpacing(
         const rotatedText = new TextBounds(text.text, rotatedBounds);
 
         if (letterSpacing === 0 && !state.isFirefox) {
-            state.ctx.textBaseline = 'ideographic';
-            drawText(rotatedText.text, rotatedText.bounds.left, rotatedText.bounds.top + rotatedText.bounds.height);
+            drawFromContentBottom(
+                state.ctx,
+                drawText,
+                rotatedText.text,
+                rotatedText.bounds.left,
+                rotatedText.bounds.top + rotatedText.bounds.height,
+            );
         } else {
             // letterSpacing !== 0, or Firefox (which needs the baseline offset).
             const drawY = rotatedText.bounds.top + baseline;
@@ -236,8 +289,13 @@ export function renderTextWithLetterSpacing(
         if (letterSpacing === 0 && !state.isFirefox) {
             // Fixed an issue with characters moving up in non-Firefox.
             // https://github.com/niklasvh/html2canvas/issues/2107#issuecomment-692462900
-            state.ctx.textBaseline = 'ideographic';
-            drawText(text.text, text.bounds.left, text.bounds.top + text.bounds.height);
+            drawFromContentBottom(
+                state.ctx,
+                drawText,
+                text.text,
+                text.bounds.left,
+                text.bounds.top + text.bounds.height,
+            );
         } else {
             // letterSpacing !== 0, or Firefox (which needs the baseline offset).
             const drawY = text.bounds.top + baseline;
