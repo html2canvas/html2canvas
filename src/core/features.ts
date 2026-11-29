@@ -1,5 +1,5 @@
-import { fromCodePoint, toCodePoints } from 'css-line-break';
 import { isSVGForeignObjectElement } from '../dom/node-parser';
+import { fromCodePoint, toCodePoints } from './codepoints';
 
 const testRangeBounds = (document: Document) => {
     const TEST_HEIGHT = 123;
