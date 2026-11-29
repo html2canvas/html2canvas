@@ -16,6 +16,9 @@
     }
   },
   "version": "1.15.0",
+  "files": [
+    "dist"
+  ],
   "keywords": [
     "typescript",
     "html",
