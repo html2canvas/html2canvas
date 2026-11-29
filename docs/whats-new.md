@@ -12,6 +12,41 @@ This page summarises every release since the fork from the original **html2canva
 
 ---
 
+## v1.15.0 — 2026-11-29
+
+### Features
+
+- **`-webkit-box-reflect`** — reflections below, above, left and right, with optional offset and mask
+- **`-webkit-text-fill-color`** — overrides the text fill color independently of `color`
+- **`accent-color`** — applied to checkbox and radio inputs
+- **`clip-path` shapes** — `rect()` and `xywh()` function shapes added
+- **`image-set()` / `-webkit-image-set()`** — best image candidate selected based on device pixel ratio
+- **`isolation: isolate`** — creates a stacking context without other side-effects
+- **`text-emphasis`** — color, style and position (`text-emphasis-color`, `text-emphasis-style`, `text-emphasis-position`)
+- **`text-decoration-skip-ink`** — ink-skip behaviour for underlines and overlines
+- **CSS `backdrop-filter`** — extended with canvas filter fallback for WebKit
+- **CSS `mask` / `mask-image`** — extended support
+- **CSS `outline`** — extended support
+- **`imageResolver` hook** — extended support
+- **`onProgress` callback** — extended support
+- **Browser comparison viewer** — `tests/visual/compare.html` for side-by-side diffing
+
+### Bug Fixes
+
+- Default underline position and thickness corrected per engine
+- `FontMetrics` measurement isolated from page CSS
+- `line-through` thickness on Firefox and half-pixel offset on Chromium corrected
+- Lint errors in `isolation`, `text-emphasis-position` and `canvas-form-renderer` resolved
+- Offscreen stacks clipped by a preceding sibling's `clip-path` fixed
+- Lint errors in `mask-mode` and `mask-size` resolved
+- Blur lengths now scaled with the device scale factor
+- Text baseline and `-webkit-line-clamp` clone on WebKit corrected
+- Text decorations in sideways writing modes fixed
+- `text-decoration` propagation, proportional thickness and `text-shadow` support improved
+- `text-emphasis` mark glyphs and placement corrected
+
+---
+
 ## v1.14.0 — 2026-10-19
 
 ### Features
