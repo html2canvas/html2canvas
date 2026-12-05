@@ -33,7 +33,7 @@ export type {
     ProgressEvent,
     ProgressPhase,
     ProgressState,
-    ProgressWeights,
+    ProgressWeights
 } from './core/progress';
 
 const html2canvas = (element: HTMLElement, options: Partial<Options> = {}): Promise<HTMLCanvasElement> => {
@@ -82,8 +82,11 @@ const renderElement = async (element: HTMLElement, opts: Partial<Options>): Prom
     };
 
     const windowOptions = {
-        windowWidth: opts.windowWidth ?? defaultView.innerWidth,
-        windowHeight: opts.windowHeight ?? defaultView.innerHeight,
+        // Use clientWidth/clientHeight (excludes scrollbar) rather than innerWidth/innerHeight.
+        // The clone iframe is created with scrolling="no", so its layout viewport has no
+        // scrollbar — matching clientWidth prevents fixed-right elements from being shifted.
+        windowWidth: opts.windowWidth ?? (ownerDocument.documentElement?.clientWidth || defaultView.innerWidth),
+        windowHeight: opts.windowHeight ?? (ownerDocument.documentElement?.clientHeight || defaultView.innerHeight),
         scrollX: opts.scrollX ?? defaultView.pageXOffset,
         scrollY: opts.scrollY ?? defaultView.pageYOffset,
     };
