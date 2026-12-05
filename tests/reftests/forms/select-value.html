@@ -1,0 +1,48 @@
+<!doctype html>
+<!--
+  Regression test for issue #3:
+  <select> must show the currently selected value, not the option with the
+  `selected` attribute, when the selection has been changed by script.
+
+  The document-cloner serialises via outerHTML + document.write(), so the
+  DOM .value property is lost unless the `selected` attributes on <option>
+  elements are updated to match the live selection before serialisation.
+-->
+<html>
+    <head>
+        <title>select current value test</title>
+        <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+        <script type="text/javascript" src="../../test.js"></script>
+        <style>
+            body,
+            html {
+                margin: 0;
+                font-family: Roboto, sans-serif;
+            }
+            select {
+                display: block;
+                margin: 10px;
+                font-size: 14px;
+            }
+        </style>
+    </head>
+    <body>
+        <!-- Option A has the `selected` attribute but Option B is selected by script -->
+        <select id="sel1">
+            <option selected>Option A (markup selected)</option>
+            <option>Option B (script selected)</option>
+        </select>
+
+        <!-- Multi-option: third is selected by attribute, second selected by script -->
+        <select id="sel2">
+            <option>First</option>
+            <option>Second (script selected)</option>
+            <option selected>Third (markup selected)</option>
+        </select>
+
+        <script>
+            document.getElementById('sel1').value = 'Option B (script selected)';
+            document.getElementById('sel2').value = 'Second (script selected)';
+        </script>
+    </body>
+</html>

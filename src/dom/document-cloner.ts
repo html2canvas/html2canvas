@@ -606,6 +606,22 @@ export class DocumentCloner {
                 (isTextareaElement(clone) || isSelectElement(clone))
             ) {
                 clone.value = node.value;
+                // Persist the current selection through the outerHTML + document.write()
+                // round-trip: the .value property is not serialised as HTML, only the
+                // `selected` attribute on <option> elements is. Update the attributes in
+                // the clone to match the live selection so the screenshot shows the
+                // currently selected option, not the one with the original `selected` attr.
+                if (isSelectElement(node) && isSelectElement(clone)) {
+                    const cloneOptions = clone.options;
+                    const sourceOptions = node.options;
+                    for (let i = 0; i < cloneOptions.length; i++) {
+                        if (sourceOptions[i]?.selected) {
+                            cloneOptions[i].setAttribute('selected', '');
+                        } else {
+                            cloneOptions[i].removeAttribute('selected');
+                        }
+                    }
+                }
             }
 
             return clone;
