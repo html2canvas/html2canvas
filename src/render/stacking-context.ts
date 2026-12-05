@@ -12,6 +12,7 @@ import { OLElementContainer } from '../dom/elements/ol-element-container';
 import { BoundCurves, calculateBorderBoxPath, calculatePaddingBoxPath } from './bound-curves';
 import { buildClipPath } from './clip-path-effect';
 import {
+    BackdropFilterEffect,
     ClipEffect,
     EffectTarget,
     FilterEffect,
@@ -21,6 +22,7 @@ import {
     OpacityEffect,
     OverflowClipEffect,
     Path2DClipEffect,
+    ReflectEffect,
     TransformEffect,
 } from './effects';
 import { equalPath } from './path';
@@ -88,6 +90,10 @@ export class ElementPaint {
             this.effects.push(new FilterEffect(this.container.styles.filter));
         }
 
+        if (this.container.styles.isBackdropFiltered()) {
+            this.effects.push(new BackdropFilterEffect(this.container.styles.backdropFilter));
+        }
+
         // clip: rect() — deprecated property, applies only to absolutely/fixed positioned elements (CSS spec).
         const clipRect = this.container.styles.clip;
         if (
@@ -124,6 +130,11 @@ export class ElementPaint {
 
         if (this.container.styles.mixBlendMode !== MIX_BLEND_MODE.NORMAL) {
             this.effects.push(new MixBlendModeEffect(this.container.styles.mixBlendMode));
+        }
+
+        if (this.container.styles.webkitBoxReflect !== null) {
+            const reflect = this.container.styles.webkitBoxReflect;
+            this.effects.push(new ReflectEffect(reflect.direction, reflect.offset, reflect.mask));
         }
     }
 
@@ -191,6 +202,7 @@ const parseStackTree = (
                 child.styles.opacity < 1 ||
                 child.styles.isTransformed() ||
                 child.styles.isFiltered() ||
+                child.styles.isMasked() ||
                 child.styles.mixBlendMode !== MIX_BLEND_MODE.NORMAL
             ) {
                 const order = child.styles.zIndex.order;

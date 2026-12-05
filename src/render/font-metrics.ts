@@ -6,6 +6,31 @@ export interface FontMetric {
 
 const SAMPLE_TEXT = 'Hidden Text';
 
+/**
+ * Pins the layout-affecting properties of the measuring nodes with inline
+ * styles, so page CSS (e.g. `img { display: block; height: 60px }`) cannot
+ * change the measurement.
+ */
+const resetMeasureStyles = (container: HTMLElement, span: HTMLElement, img: HTMLImageElement): void => {
+    for (const el of [container, span, img]) {
+        el.style.margin = '0';
+        el.style.padding = '0';
+        el.style.border = '0';
+        el.style.float = 'none';
+        el.style.position = 'static';
+        el.style.transform = 'none';
+    }
+    container.style.display = 'block';
+    container.style.writingMode = 'horizontal-tb';
+    span.style.display = 'inline';
+    span.style.verticalAlign = 'baseline';
+    img.style.display = 'inline';
+    img.style.width = '1px';
+    img.style.height = '1px';
+    img.style.minWidth = img.style.minHeight = '0';
+    img.style.maxWidth = img.style.maxHeight = 'none';
+};
+
 export class FontMetrics {
     private readonly _data: { [key: string]: FontMetric };
     private readonly _document: Document;
@@ -45,6 +70,8 @@ export class FontMetrics {
         span.style.fontSize = fontSize;
         span.style.margin = '0';
         span.style.padding = '0';
+
+        resetMeasureStyles(container, span, img);
 
         span.appendChild(this._document.createTextNode(SAMPLE_TEXT));
         container.appendChild(span);
@@ -99,6 +126,7 @@ export class FontMetrics {
             span.style.fontSize = fontSize;
             span.style.margin = '0';
             span.style.padding = '0';
+            resetMeasureStyles(container, span, img);
             span.appendChild(this._document.createTextNode(SAMPLE_TEXT));
             container.appendChild(span);
             container.appendChild(img);

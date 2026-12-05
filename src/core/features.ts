@@ -1,5 +1,5 @@
-import { fromCodePoint, toCodePoints } from 'css-line-break';
-import { isSVGForeignObjectElement } from '../dom/node-parser';
+import { isSVGForeignObjectElement } from '../dom/node-guards';
+import { fromCodePoint, toCodePoints } from './codepoints';
 
 const testRangeBounds = (document: Document) => {
     const TEST_HEIGHT = 123;
@@ -239,8 +239,7 @@ export const FEATURES = {
     },
     get SUPPORT_NATIVE_TEXT_SEGMENTATION(): boolean {
         'use strict';
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const value = !!(typeof Intl !== 'undefined' && (Intl as any).Segmenter);
+        const value = !!(typeof Intl !== 'undefined' && Intl.Segmenter);
         Object.defineProperty(FEATURES, 'SUPPORT_NATIVE_TEXT_SEGMENTATION', { value });
         return value;
     },
