@@ -6,6 +6,7 @@ export const enum BACKGROUND_CLIP {
     PADDING_BOX = 1,
     CONTENT_BOX = 2,
     TEXT = 3,
+    BORDER_AREA = 4,
 }
 
 export type BackgroundClip = BACKGROUND_CLIP[];
@@ -26,6 +27,8 @@ export const backgroundClip: IPropertyListDescriptor<BackgroundClip> = {
                     case 'text':
                     case '-webkit-text':
                         return BACKGROUND_CLIP.TEXT;
+                    case 'border-area':
+                        return BACKGROUND_CLIP.BORDER_AREA;
                 }
             }
             return BACKGROUND_CLIP.BORDER_BOX;

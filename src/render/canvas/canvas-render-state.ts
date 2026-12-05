@@ -113,6 +113,19 @@ export function canvasPath(state: CanvasRenderState, paths: Path[]): void {
 }
 
 /**
+ * Traces two closed sub-paths (outer + inner) for `background-clip: border-area`.
+ * The caller must use `ctx.clip('evenodd')` so the inner contour punches a hole
+ * in the outer contour, leaving only the border ring visible.
+ */
+export function canvasBorderAreaPath(state: CanvasRenderState, outer: Path[], inner: Path[]): void {
+    state.ctx.beginPath();
+    formatPath(state.ctx, outer);
+    state.ctx.closePath();
+    formatPath(state.ctx, inner);
+    state.ctx.closePath();
+}
+
+/**
  * Builds a path covering the whole canvas minus `paths`.
  * `deviceShift` offsets the canvas rectangle horizontally in device pixels,
  * for callers drawing in a device-shifted transform (see `fillBlurred`).

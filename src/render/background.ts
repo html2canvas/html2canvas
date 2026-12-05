@@ -42,6 +42,13 @@ export const calculateBackgroundPaintingArea = (backgroundClip: BACKGROUND_CLIP,
         return paddingBox(element);
     }
 
+    // For background-clip: border-area, the painting area spans the full border-box
+    // so the background covers the border ring. The evenodd clip applied at render
+    // time cuts out the interior (padding-box), leaving only the border ring visible.
+    if (backgroundClip === BACKGROUND_CLIP.BORDER_AREA) {
+        return element.bounds;
+    }
+
     return paddingBox(element);
 };
 

@@ -37,6 +37,7 @@ import {
 } from '../border';
 import {
     BoundCurves,
+    calculateBorderAreaPath,
     calculateBorderBoxPath,
     calculateContentBoxPath,
     calculatePaddingBoxPath,
@@ -50,6 +51,7 @@ import { ElementPaint } from '../stacking-context';
 import { Vector } from '../vector';
 import { applyCanvasFilters, fillBlurred } from './canvas-filter';
 import {
+    canvasBorderAreaPath,
     canvasMask,
     canvasPath,
     CanvasRenderState,
@@ -347,11 +349,42 @@ export const calculateBackgroundCurvedPaintingArea = (clip: BACKGROUND_CLIP, cur
             // For background-clip: text, use padding-box as the initial painting area.
             // The actual text-shape clipping is handled via offscreen canvas compositing.
             return calculatePaddingBoxPath(curves);
+        case BACKGROUND_CLIP.BORDER_AREA:
+            // Two contours (border-box outer + padding-box inner). The caller must use
+            // ctx.clip('evenodd') so the inner contour punches a hole in the outer one.
+            return calculateBorderAreaPath(curves);
         case BACKGROUND_CLIP.PADDING_BOX:
         default:
             return calculatePaddingBoxPath(curves);
     }
 };
+
+/**
+ * Returns the canvas fill rule that must be passed to `ctx.clip()` for the
+ * given `background-clip` value.  All values use `'nonzero'` except
+ * `border-area`, which uses `'evenodd'` to punch the padding-box hole out of
+ * the border-box path.
+ */
+export const backgroundClipFillRule = (clip: BACKGROUND_CLIP): CanvasFillRule =>
+    clip === BACKGROUND_CLIP.BORDER_AREA ? 'evenodd' : 'nonzero';
+
+/**
+ * Traces the clip path for the given `background-clip` value and calls
+ * `ctx.clip()` with the appropriate fill rule.
+ *
+ * For `border-area` this uses two separate closed sub-paths (border-box outer
+ * + padding-box inner) with evenodd so the interior is punched out.
+ * All other values use a single closed path with nonzero.
+ */
+export function applyBackgroundClip(state: CanvasRenderState, clip: BACKGROUND_CLIP, curves: BoundCurves): void {
+    if (clip === BACKGROUND_CLIP.BORDER_AREA) {
+        canvasBorderAreaPath(state, calculateBorderAreaPath(curves), calculatePaddingBoxPath(curves));
+        state.ctx.clip('evenodd');
+    } else {
+        canvasPath(state, calculateBackgroundCurvedPaintingArea(clip, curves));
+        state.ctx.clip();
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Background image (all gradient types + URL images)
@@ -705,11 +738,9 @@ async function renderBackgroundImagePerLayer(
     let index = container.styles.backgroundImage.length - 1;
     for (const backgroundImage of container.styles.backgroundImage.slice(0).reverse()) {
         const clip = getBackgroundValueForIndex(container.styles.backgroundClip, index);
-        const clipPath = calculateBackgroundCurvedPaintingArea(clip, paint.curves);
 
         state.ctx.save();
-        canvasPath(state, clipPath);
-        state.ctx.clip();
+        applyBackgroundClip(state, clip, paint.curves);
 
         const blendMode = getBackgroundValueForIndex(container.styles.backgroundBlendMode, index);
         if (blendMode !== 'source-over') {
@@ -1594,14 +1625,10 @@ async function _renderInlineSlice(state: CanvasRenderState, paint: ElementPaint)
                 const sliceContainer = _makeSliceFragmentContainer(paint.container, fragment);
                 const fragCurves = new BoundCurves(sliceContainer);
 
-                const backgroundPaintingArea = calculateBackgroundCurvedPaintingArea(
-                    getBackgroundValueForIndex(styles.backgroundClip, 0),
-                    fragCurves,
-                );
+                const fragClip = getBackgroundValueForIndex(styles.backgroundClip, 0);
 
                 state.ctx.save();
-                canvasPath(state, backgroundPaintingArea);
-                state.ctx.clip();
+                applyBackgroundClip(state, fragClip, fragCurves);
 
                 if (!isTransparent(styles.backgroundColor)) {
                     state.ctx.fillStyle = asString(styles.backgroundColor);
@@ -2265,7 +2292,7 @@ async function _renderSingleBoxBackgroundAndBorders(state: CanvasRenderState, pa
     ];
     // Compute the broadest background-clip among all layers as the outer clip.
     // Individual per-layer clipping is handled inside renderBackgroundImage.
-    // Order: BORDER_BOX (0) > PADDING_BOX (1) > CONTENT_BOX (2) > TEXT (3)
+    // Order: BORDER_BOX (0) > BORDER_AREA (4) > PADDING_BOX (1) > CONTENT_BOX (2) > TEXT (3)
     let broadestClip = getBackgroundValueForIndex(styles.backgroundClip, 0);
     for (let i = 1; i < styles.backgroundClip.length; i++) {
         const clip = styles.backgroundClip[i];
@@ -2273,11 +2300,17 @@ async function _renderSingleBoxBackgroundAndBorders(state: CanvasRenderState, pa
             broadestClip = BACKGROUND_CLIP.BORDER_BOX;
             break;
         }
-        if (clip === BACKGROUND_CLIP.PADDING_BOX && broadestClip !== BACKGROUND_CLIP.BORDER_BOX) {
+        if (clip === BACKGROUND_CLIP.BORDER_AREA && broadestClip !== BACKGROUND_CLIP.BORDER_BOX) {
+            broadestClip = BACKGROUND_CLIP.BORDER_AREA;
+        }
+        if (
+            clip === BACKGROUND_CLIP.PADDING_BOX &&
+            broadestClip !== BACKGROUND_CLIP.BORDER_BOX &&
+            broadestClip !== BACKGROUND_CLIP.BORDER_AREA
+        ) {
             broadestClip = BACKGROUND_CLIP.PADDING_BOX;
         }
     }
-    const backgroundPaintingArea = calculateBackgroundCurvedPaintingArea(broadestClip, paint.curves);
 
     if (hasBackground || styles.boxShadow.length) {
         const isBackgroundClipText = getBackgroundValueForIndex(styles.backgroundClip, 0) === BACKGROUND_CLIP.TEXT;
@@ -2288,8 +2321,7 @@ async function _renderSingleBoxBackgroundAndBorders(state: CanvasRenderState, pa
             // Background color: clip to the broadest area
             if (!isTransparent(styles.backgroundColor)) {
                 state.ctx.save();
-                canvasPath(state, backgroundPaintingArea);
-                state.ctx.clip();
+                applyBackgroundClip(state, broadestClip, paint.curves);
                 state.ctx.fillStyle = asString(styles.backgroundColor);
                 state.ctx.fill();
                 state.ctx.restore();
@@ -2304,8 +2336,7 @@ async function _renderSingleBoxBackgroundAndBorders(state: CanvasRenderState, pa
             } else {
                 // Single clip for all layers (common case, more efficient)
                 state.ctx.save();
-                canvasPath(state, backgroundPaintingArea);
-                state.ctx.clip();
+                applyBackgroundClip(state, broadestClip, paint.curves);
                 await renderBackgroundImage(state, paint.container);
                 state.ctx.restore();
             }

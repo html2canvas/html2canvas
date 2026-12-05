@@ -553,3 +553,12 @@ export const calculatePaddingBoxPath = (curves: BoundCurves): Path[] => {
         curves.bottomLeftPaddingBox,
     ];
 };
+
+/**
+ * Returns the outer (border-box) path for `background-clip: border-area`.
+ * Use together with `calculatePaddingBoxPath` as the inner contour and
+ * `canvasBorderAreaPath` to trace both sub-paths correctly.
+ */
+export const calculateBorderAreaPath = (curves: BoundCurves): Path[] => {
+    return calculateBorderBoxPath(curves);
+};
