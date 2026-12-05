@@ -520,7 +520,11 @@ export class CSSParsedDeclaration {
                 blur: scaleLength(shadow.blur, z),
             }));
 
-            // transform: scale the translation components (e=matrix[4], f=matrix[5])
+            // transform: scale the translation components (e=matrix[4], f=matrix[5]).
+            // CSS transforms are expressed in the element's local coordinate space in
+            // un-zoomed CSS pixels. Since getBoundingClientRect() returns post-zoom
+            // coordinates (bounds are already ×zoom), the translations must be scaled
+            // by the same factor so they are in the same coordinate space.
             if (this.transform !== null) {
                 this.transform = [
                     this.transform[0],

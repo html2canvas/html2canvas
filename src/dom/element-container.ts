@@ -42,7 +42,7 @@ export class ElementContainer {
 
         // Detect the effective CSS zoom factor by comparing the visual size
         // (getBoundingClientRect, post-zoom accumulated) with the layout size
-        // (offsetWidth, pre-zoom of this element only).
+        // (offsetWidth/offsetHeight, pre-zoom of this element only).
         //
         // We use offsetWidth rather than computedStyle.width because:
         //   - computedStyle.zoom returns only the element's own zoom (not accumulated)
@@ -51,6 +51,11 @@ export class ElementContainer {
         //
         // Temporarily neutralise transform so getBoundingClientRect reflects
         // only zoom, not any CSS transform on this element.
+        //
+        // Edge case: position:absolute elements with no explicit width/height whose
+        // children are all position:absolute have offsetWidth === offsetHeight === 0.
+        // In that case we fall back to document.documentElement, which always has a
+        // non-zero size and carries the same accumulated zoom factor.
         let zoomFactor = 1;
         if (isHTMLElementNode(element)) {
             const htmlEl = element as HTMLElement;
@@ -63,13 +68,33 @@ export class ElementContainer {
             if (savedTransform !== null) {
                 htmlEl.style.transform = savedTransform ?? '';
             }
+
+            // Prefer width, fall back to height, then fall back to documentElement.
             const offsetWidth = htmlEl.offsetWidth;
-            if (offsetWidth > 0) {
-                const ratio = rect.width / offsetWidth;
+            const offsetHeight = htmlEl.offsetHeight;
+            const referenceSize = offsetWidth || offsetHeight;
+
+            if (referenceSize > 0) {
+                const rectSize = offsetWidth ? rect.width : rect.height;
+                const ratio = rectSize / referenceSize;
                 // Only treat it as a real zoom if the ratio deviates by more than
                 // 0.5% to avoid floating-point noise on non-zoomed elements.
                 if (Math.abs(ratio - 1) > 0.005) {
                     zoomFactor = ratio;
+                }
+            } else {
+                // Both offsetWidth and offsetHeight are 0 (e.g. position:absolute with
+                // only position:absolute children). Infer zoom from documentElement.
+                const docEl = htmlEl.ownerDocument?.documentElement;
+                if (docEl && docEl !== htmlEl) {
+                    const docRect = docEl.getBoundingClientRect();
+                    const docOffset = docEl.offsetWidth;
+                    if (docOffset > 0) {
+                        const ratio = docRect.width / docOffset;
+                        if (Math.abs(ratio - 1) > 0.005) {
+                            zoomFactor = ratio;
+                        }
+                    }
                 }
             }
         }
