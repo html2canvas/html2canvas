@@ -23030,9 +23030,9 @@
     }
     var renderElement = function (element, opts) { return __awaiter(void 0, void 0, void 0, function () {
         var ownerDocument, defaultView, resourceOptions, contextOptions, windowOptions, windowBounds, context, foreignObjectRendering, cloneOptions, documentCloner, container, clonedElement, _a, width, height, left, top, backgroundColor, renderOptions, canvas, renderer, root, renderer, removed;
-        var _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x;
-        return __generator(this, function (_y) {
-            switch (_y.label) {
+        var _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z;
+        return __generator(this, function (_0) {
+            switch (_0.label) {
                 case 0:
                     if (!element || typeof element !== 'object') {
                         return [2 /*return*/, Promise.reject('Invalid element provided as first argument')];
@@ -23056,18 +23056,21 @@
                     };
                     contextOptions = __assign({ logging: (_e = opts.logging) !== null && _e !== void 0 ? _e : true, cache: opts.cache, onError: opts.onError, onProgress: opts.onProgress, progressWeights: opts.progressWeights }, resourceOptions);
                     windowOptions = {
-                        windowWidth: (_f = opts.windowWidth) !== null && _f !== void 0 ? _f : defaultView.innerWidth,
-                        windowHeight: (_g = opts.windowHeight) !== null && _g !== void 0 ? _g : defaultView.innerHeight,
-                        scrollX: (_h = opts.scrollX) !== null && _h !== void 0 ? _h : defaultView.pageXOffset,
-                        scrollY: (_j = opts.scrollY) !== null && _j !== void 0 ? _j : defaultView.pageYOffset,
+                        // Use clientWidth/clientHeight (excludes scrollbar) rather than innerWidth/innerHeight.
+                        // The clone iframe is created with scrolling="no", so its layout viewport has no
+                        // scrollbar — matching clientWidth prevents fixed-right elements from being shifted.
+                        windowWidth: (_f = opts.windowWidth) !== null && _f !== void 0 ? _f : (((_g = ownerDocument.documentElement) === null || _g === void 0 ? void 0 : _g.clientWidth) || defaultView.innerWidth),
+                        windowHeight: (_h = opts.windowHeight) !== null && _h !== void 0 ? _h : (((_j = ownerDocument.documentElement) === null || _j === void 0 ? void 0 : _j.clientHeight) || defaultView.innerHeight),
+                        scrollX: (_k = opts.scrollX) !== null && _k !== void 0 ? _k : defaultView.pageXOffset,
+                        scrollY: (_l = opts.scrollY) !== null && _l !== void 0 ? _l : defaultView.pageYOffset,
                     };
                     windowBounds = new Bounds(windowOptions.scrollX, windowOptions.scrollY, windowOptions.windowWidth, windowOptions.windowHeight);
                     context = new Context(contextOptions, windowBounds);
                     // ── phase: start ────────────────────────────────────────────────────────
                     context.progress('start', 'clone', 0);
-                    foreignObjectRendering = (_k = opts.foreignObjectRendering) !== null && _k !== void 0 ? _k : false;
+                    foreignObjectRendering = (_m = opts.foreignObjectRendering) !== null && _m !== void 0 ? _m : false;
                     cloneOptions = {
-                        allowTaint: (_l = opts.allowTaint) !== null && _l !== void 0 ? _l : false,
+                        allowTaint: (_o = opts.allowTaint) !== null && _o !== void 0 ? _o : false,
                         onclone: opts.onclone,
                         ignoreElements: opts.ignoreElements,
                         onCopyProperty: opts.onCopyProperty,
@@ -23081,7 +23084,7 @@
                     }
                     return [4 /*yield*/, documentCloner.toIFrame(ownerDocument, windowBounds)];
                 case 1:
-                    container = _y.sent();
+                    container = _0.sent();
                     // ── phase: clone done ────────────────────────────────────────────────────
                     context.progress('progress', 'clone', context.progressThresholds.cloneEnd);
                     clonedElement = documentCloner.clonedReferenceElement;
@@ -23095,22 +23098,22 @@
                     renderOptions = {
                         canvas: opts.canvas,
                         backgroundColor: backgroundColor,
-                        scale: (_o = (_m = opts.scale) !== null && _m !== void 0 ? _m : defaultView.devicePixelRatio) !== null && _o !== void 0 ? _o : 1,
-                        x: ((_p = opts.x) !== null && _p !== void 0 ? _p : 0) + left,
-                        y: ((_q = opts.y) !== null && _q !== void 0 ? _q : 0) + top,
-                        width: (_r = opts.width) !== null && _r !== void 0 ? _r : Math.ceil(width),
-                        height: (_s = opts.height) !== null && _s !== void 0 ? _s : Math.ceil(height),
-                        cullOffscreen: (_t = opts.cullOffscreen) !== null && _t !== void 0 ? _t : false,
-                        imageSmoothing: (_u = opts.imageSmoothing) !== null && _u !== void 0 ? _u : true,
-                        imageSmoothingQuality: (_v = opts.imageSmoothingQuality) !== null && _v !== void 0 ? _v : 'low',
-                        forceImageQuality: (_w = opts.forceImageQuality) !== null && _w !== void 0 ? _w : false,
+                        scale: (_q = (_p = opts.scale) !== null && _p !== void 0 ? _p : defaultView.devicePixelRatio) !== null && _q !== void 0 ? _q : 1,
+                        x: ((_r = opts.x) !== null && _r !== void 0 ? _r : 0) + left,
+                        y: ((_s = opts.y) !== null && _s !== void 0 ? _s : 0) + top,
+                        width: (_t = opts.width) !== null && _t !== void 0 ? _t : Math.ceil(width),
+                        height: (_u = opts.height) !== null && _u !== void 0 ? _u : Math.ceil(height),
+                        cullOffscreen: (_v = opts.cullOffscreen) !== null && _v !== void 0 ? _v : false,
+                        imageSmoothing: (_w = opts.imageSmoothing) !== null && _w !== void 0 ? _w : true,
+                        imageSmoothingQuality: (_x = opts.imageSmoothingQuality) !== null && _x !== void 0 ? _x : 'low',
+                        forceImageQuality: (_y = opts.forceImageQuality) !== null && _y !== void 0 ? _y : false,
                     };
                     if (!foreignObjectRendering) return [3 /*break*/, 3];
                     context.logger.debug("Document cloned, using foreign object rendering");
                     renderer = new ForeignObjectRenderer(context, renderOptions);
                     return [4 /*yield*/, renderer.render(clonedElement)];
                 case 2:
-                    canvas = _y.sent();
+                    canvas = _0.sent();
                     return [3 /*break*/, 5];
                 case 3:
                     context.logger.debug("Document cloned, element located at ".concat(left, ",").concat(top, " with size ").concat(width, "x").concat(height, " using computed rendering"));
@@ -23125,10 +23128,10 @@
                     renderer = new CanvasRenderer(context, renderOptions);
                     return [4 /*yield*/, renderer.render(root)];
                 case 4:
-                    canvas = _y.sent();
-                    _y.label = 5;
+                    canvas = _0.sent();
+                    _0.label = 5;
                 case 5:
-                    if ((_x = opts.removeContainer) !== null && _x !== void 0 ? _x : true) {
+                    if ((_z = opts.removeContainer) !== null && _z !== void 0 ? _z : true) {
                         if (!DocumentCloner.destroy(ownerDocument, container.id)) {
                             context.logger.error("Cannot detach cloned iframe as it is not in the DOM anymore");
                         }
