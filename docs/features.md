@@ -15,7 +15,7 @@ Below is a list of all the supported CSS properties and values.
 - background
     - background-attachment (`scroll`, `fixed`, `local`)
     - background-blend-mode
-    - background-clip (includes `text`)
+    - background-clip (includes `text` and `border-area`)
     - background-color
     - background-image
         - url()

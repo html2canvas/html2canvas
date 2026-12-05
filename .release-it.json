@@ -1,25 +1,24 @@
 {
-    "git": {
-        "commitMessage": "chore: release ${version}",
-        "tagName": "v${version}",
-        "tagAnnotation": "Release ${version}",
-        "requireCleanWorkingDir": false,
-        "requireUpstream": false
-    },
-    "npm": {
-        "publish": false
-    },
-    "github": {
-        "release": false
-    },
-    "hooks": {
-        "before:init": "npm run build"
-    },
-    "plugins": {
-        "@release-it/conventional-changelog": {
-            "preset": "conventionalcommits",
-            "infile": "CHANGELOG.md",
-            "header": "# Changelog\nAll notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines."
-        }
+  "git": {
+    "commitMessage": "chore: release ${version}",
+    "tagName": "v${version}",
+    "tagAnnotation": "Release ${version}",
+    "requireCleanWorkingDir": false,
+    "requireUpstream": false
+  },
+  "npm": {
+    "publish": false
+  },
+  "github": {
+    "release": false
+  },
+  "hooks": {
+    "before:init": "npm run build"
+  },
+  "plugins": {
+    "@release-it/conventional-changelog": {
+      "preset": "conventionalcommits",
+      "infile": "CHANGELOG.md"
     }
+  }
 }

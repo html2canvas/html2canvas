@@ -12,6 +12,25 @@ This page summarises every release since the fork from the original **html2canva
 
 ---
 
+## v1.16.0 — 2026-12-05
+
+### Features
+
+- **`background-clip: border-area`** — clips the background to the ring between the border-box outer edge and the padding-box inner edge, leaving the element interior transparent. Works with solid colours, gradients, `border-radius`, and `box-decoration-break`. Uses an even-odd canvas clip (two sub-paths: border-box outer + padding-box inner).
+
+### Bug Fixes
+
+- **`windowWidth` / `windowHeight` defaults** — changed from `window.innerWidth/innerHeight` (includes scrollbar) to `document.documentElement.clientWidth/clientHeight` (excludes scrollbar). The clone iframe is created with `scrolling="no"` so its viewport has no scrollbar; using `innerWidth` caused `position: fixed; right: 0` elements to be shifted by the scrollbar width (~15 px). Falls back to `innerWidth/innerHeight` when `documentElement` is unavailable. _(fixes #1)_
+- **Nested `transform` with CSS `zoom` on `<html>`** — a `position: absolute` ancestor element with no explicit size (`offsetWidth === offsetHeight === 0`, e.g. a wrapper containing only absolutely-positioned children) was silently skipping the zoom factor calculation, leaving its CSS transform translations unscaled while its children were scaled correctly. The asymmetry produced a visible positional offset equal to `(ancestor translation) × (zoom − 1)`, matching exactly the Leaflet tile-layer misalignment reported. Fix: fall back to `offsetHeight`, then to `document.documentElement` to infer the accumulated zoom. _(fixes #2)_
+- **`<select>` current value** — when the selected option is changed by script after page load, the screenshot now shows the currently visible option instead of the one with the `selected` HTML attribute. The document-cloner serialises via `outerHTML` + `document.write()`, which only preserves the `selected` attribute; the fix updates those attributes in the clone to match the live selection before serialisation. _(fixes #3)_
+
+### Refactoring
+
+- **Native text segmentation** — `css-line-break` and `text-segmentation` dependencies removed. Line breaking now uses `Intl.Segmenter` (granularity: `word`) and grapheme splitting uses `Intl.Segmenter` (granularity: `grapheme`). `Intl.Segmenter` is Baseline since April 2024 (96.8% browser support) so the `SUPPORT_NATIVE_TEXT_SEGMENTATION` guard is removed.
+- **Circular dependency elimination** — node guard functions (`isHTMLElementNode`, `isSVGElementNode`, etc.) extracted into `dom/node-guards.ts` to break circular imports between `element-container.ts`, `core/features.ts` and `node-parser.ts`.
+
+---
+
 ## v1.15.0 — 2026-11-29
 
 ### Features
