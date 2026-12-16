@@ -61,6 +61,16 @@
         align-items: center;
         justify-content: center;
       }
+      /* Stylesheet-declared reflections (exercises the rule collection path) */
+      .reflect-css {
+        -webkit-box-reflect: below 4px linear-gradient(transparent, rgba(255, 255, 255, 0.8));
+      }
+      .reflect-css-right {
+        -webkit-box-reflect: right 6px linear-gradient(to right, transparent, rgba(255, 255, 255, 0.85));
+      }
+      .reflect-css-none {
+        -webkit-box-reflect: none;
+      }
     </style>
   </head>
   <body>
@@ -205,6 +215,26 @@
           inline right
         </div>
         <div class="label">inline right — all browsers</div>
+      </div>
+    </div>
+
+    <!-- ───────────────────────── stylesheet rules ───────────────────────── -->
+    <div class="row">
+      <div class="row-title">Stylesheet rules (class-based -webkit-box-reflect)</div>
+
+      <div class="item" style="margin-bottom: 100px">
+        <div class="box reflect-css">stylesheet</div>
+        <div class="label">class rule — below 4px gradient</div>
+      </div>
+
+      <div class="item" style="margin-bottom: 100px; padding-right: 130px">
+        <div class="box reflect-css-right">stylesheet right</div>
+        <div class="label">class rule — right 6px gradient</div>
+      </div>
+
+      <div class="item">
+        <div class="box reflect-css-none">none via class</div>
+        <div class="label">class rule — none</div>
       </div>
     </div>
   </body>

@@ -56,6 +56,13 @@ cheap, but on a large app (many DOM nodes, menus, dialogs, long lists) the clone
 dominate total render time, because every element triggers several `getComputedStyle`
 calls and a full copy of its computed styles.
 
+One historical hotspot of that kind has been fixed directly in the clone phase: reading
+`-webkit-box-reflect` used to scan every rule of every stylesheet for **every** element,
+making the clone O(elements × rules) — about 80 s on a page mixing Bootstrap-sized
+stylesheets with several thousand nodes. Since the fix, the rules declaring the property
+are collected once per capture and only that (usually empty) list is matched per element,
+restoring clone times to a few seconds on such pages (issue [#4](https://github.com/html2canvas/html2canvas/issues/4)).
+
 If you are capturing a **small element inside a large page**, you can cut most of that
 cost with [`ignoreElements`](../configuration): skip the subtrees that are not part of
 your target. When `ignoreElements` returns `true` for an element, html2canvas does not

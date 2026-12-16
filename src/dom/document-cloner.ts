@@ -76,6 +76,12 @@ export class DocumentCloner {
     private readonly documentElement: HTMLElement;
     private readonly counters: CounterState;
     private quoteDepth: number;
+    /**
+     * Stylesheet rules that declare a non-`none` `-webkit-box-reflect`, collected
+     * once per capture (issue #4). Matching only these rules per element keeps
+     * the clone step linear in the element count instead of elements × rules.
+     */
+    private readonly boxReflectRules: BoxReflectRule[];
 
     constructor(
         private readonly context: Context,
@@ -89,6 +95,8 @@ export class DocumentCloner {
         if (!element.ownerDocument) {
             throw new Error('Cloned element does not have an owner document');
         }
+
+        this.boxReflectRules = collectBoxReflectRules(element.ownerDocument);
 
         this.documentElement = this.cloneNode(element.ownerDocument.documentElement, false) as HTMLElement;
 
@@ -565,9 +573,10 @@ export class DocumentCloner {
                 }
 
                 // -webkit-box-reflect: Firefox does not expose this property via getComputedStyle.
-                // Read it from the inline style or by scanning the document's stylesheets,
-                // then store it as a data attribute so CSSParsedDeclaration can read it in the clone.
-                const reflectValue = _getBoxReflectValue(node as HTMLElement, style);
+                // Read it from the inline style or from the rules pre-collected by
+                // collectBoxReflectRules(), then store it as a data attribute so
+                // CSSParsedDeclaration can read it in the clone.
+                const reflectValue = getBoxReflectValue(node as HTMLElement, style, this.boxReflectRules);
                 if (reflectValue) {
                     (clone as HTMLElement).setAttribute(DATA_ATTR_BOX_REFLECT, reflectValue);
                 }
@@ -1348,17 +1357,94 @@ const addBase = (targetELement: HTMLElement, referenceDocument: Document) => {
 };
 
 /**
+ * A stylesheet rule declaring a non-`none` `-webkit-box-reflect` value, kept in
+ * stylesheet order so that the first matching rule wins (same resolution order
+ * as the former full-stylesheet scan).
+ */
+export interface BoxReflectRule {
+    selector: string;
+    value: string;
+}
+
+// Extracts `-webkit-box-reflect: <value>` from a declaration list.
+// The value ends at `;`, `}` or a newline, allowing nested parens for gradients.
+const BOX_REFLECT_DECLARATION = /-webkit-box-reflect\s*:\s*([^;}\n]+)/i;
+
+const isStyleRule = (rule: CSSRule): rule is CSSStyleRule =>
+    typeof (rule as CSSStyleRule).selectorText === 'string' && (rule as CSSStyleRule).style != null;
+
+/**
+ * Collect, once per capture, every top-level stylesheet rule that declares a
+ * non-`none` `-webkit-box-reflect` (issue #4). Cloning then only has to match
+ * this (usually empty) list per element instead of scanning every rule of every
+ * stylesheet for every element.
+ *
+ * The value is read from the parsed `rule.style` when the engine recognizes the
+ * property (Chromium) and from the raw `cssText` otherwise (Firefox strips
+ * unknown properties from `CSSStyleRule.style` but keeps them in `cssText`).
+ */
+export function collectBoxReflectRules(doc: Document): BoxReflectRule[] {
+    const collected: BoxReflectRule[] = [];
+
+    let sheets: StyleSheetList;
+    try {
+        sheets = doc.styleSheets;
+    } catch {
+        return collected;
+    }
+
+    for (let i = 0; i < sheets.length; i++) {
+        let rules: CSSRuleList | null = null;
+        try {
+            rules = (sheets[i] as CSSStyleSheet).cssRules;
+        } catch {
+            continue; // Cross-origin stylesheet
+        }
+        if (!rules) continue;
+
+        for (let r = 0; r < rules.length; r++) {
+            const rule = rules[r];
+            if (!isStyleRule(rule)) continue;
+
+            let value = '';
+            try {
+                value = rule.style.getPropertyValue('-webkit-box-reflect');
+            } catch {
+                // Ignore engines that throw on unknown property access
+            }
+            if (!value) {
+                const match = BOX_REFLECT_DECLARATION.exec(rule.cssText);
+                if (match) {
+                    value = match[1];
+                }
+            }
+
+            value = value.trim();
+            if (value && value !== 'none') {
+                collected.push({ selector: rule.selectorText, value });
+            }
+        }
+    }
+
+    return collected;
+}
+
+/**
  * Read the `-webkit-box-reflect` value for an element.
  *
  * On Chromium, `getComputedStyle` exposes `webkitBoxReflect` as a JS property.
  * On Firefox, the property is unknown to the CSS engine, so:
  *  1. Check inline style (element.style).
- *  2. Scan stylesheets for matching rules and extract the value from raw cssText,
- *     since Firefox does not parse -webkit-box-reflect into CSSStyleRule.style.
+ *  2. Match the pre-collected rules declaring the property (see
+ *     `collectBoxReflectRules`) instead of scanning the stylesheets per element.
  *
  * Returns the raw CSS string value, or empty string if not found.
  */
-function _getBoxReflectValue(element: HTMLElement, computedStyle: CSSStyleDeclaration): string {
+export function getBoxReflectValue(
+    element: HTMLElement,
+    computedStyle: CSSStyleDeclaration,
+    rules: BoxReflectRule[],
+): string {
     // Already available via getComputedStyle (Chromium)
     const fromComputed =
         (computedStyle as CSSStyleDeclaration & { webkitBoxReflect?: string }).webkitBoxReflect ||
@@ -1372,58 +1458,22 @@ function _getBoxReflectValue(element: HTMLElement, computedStyle: CSSStyleDeclar
     // Fallback: inline style — read from the raw HTML `style` attribute before
     // Firefox strips the unknown property from the parsed CSSStyleDeclaration.
     const rawStyle = element.getAttribute('style') ?? '';
-    const inlineMatch = /-webkit-box-reflect\s*:\s*([^;}\n]+)/i.exec(rawStyle);
+    const inlineMatch = BOX_REFLECT_DECLARATION.exec(rawStyle);
     if (inlineMatch) {
         const val = inlineMatch[1].trim();
         if (val && val !== 'none') return val;
     }
 
-    // Fallback: scan stylesheets in the element's document.
-    // Firefox does not parse -webkit-box-reflect into CSSStyleRule.style,
-    // so we extract the value by matching the property in raw cssText.
-    const doc = element.ownerDocument;
-    if (!doc) return '';
-
-    // Regex to extract: -webkit-box-reflect: <value>;
-    // Value ends at ';' or end-of-block, allowing nested parens for gradients.
-    const RE = /-webkit-box-reflect\s*:\s*([^;}\n]+)/i;
-
-    try {
-        for (let i = 0; i < doc.styleSheets.length; i++) {
-            const sheet = doc.styleSheets[i];
-            let rules: CSSRuleList | null = null;
-            try {
-                rules = sheet.cssRules;
-            } catch {
-                continue; // Cross-origin stylesheet
-            }
-            if (!rules) continue;
-
-            for (let r = 0; r < rules.length; r++) {
-                const rule = rules[r];
-                if (!(rule instanceof CSSStyleRule)) continue;
-
-                // Check if this rule matches the element
-                try {
-                    if (!element.matches(rule.selectorText)) continue;
-                } catch {
-                    continue;
-                }
-
-                // Try parsed style first (works on Chromium)
-                const parsed = rule.style.getPropertyValue('-webkit-box-reflect');
-                if (parsed && parsed !== 'none') return parsed;
-
-                // Fallback: extract from raw cssText (works on Firefox)
-                const match = RE.exec(rule.cssText);
-                if (match) {
-                    const val = match[1].trim();
-                    if (val && val !== 'none') return val;
-                }
-            }
+    // Fallback: match the rules pre-collected from the document's stylesheets.
+    // First matching rule in stylesheet order wins, as before.
+    for (let i = 0; i < rules.length; i++) {
+        const rule = rules[i];
+        try {
+            if (!element.matches(rule.selector)) continue;
+        } catch {
+            continue;
         }
-    } catch {
-        // Stylesheet access denied — ignore
+        return rule.value;
     }
     return '';
 }
