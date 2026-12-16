@@ -2,22 +2,28 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## Unreleased
+
+### Bug Fixes
+
+- collect `-webkit-box-reflect` stylesheet rules once per capture instead of scanning every rule of every stylesheet for every cloned element (the clone phase was O(elements × rules) since 1.15.0), closes [#4](https://github.com/html2canvas/html2canvas/issues/4)
+
 ## [1.16.0](https://github.com/html2canvas/html2canvas/compare/v1.15.0...v1.16.0) (2026-12-05)
 
 ### Features
 
-- support background-clip: border-area ([0097e5c](https://github.com/html2canvas/html2canvas/commit/0097e5cf32af67c6649e597cda2793641de7f4bc))
+- support `background-clip: border-area` ([0097e5c](https://github.com/html2canvas/html2canvas/commit/0097e5cf32af67c6649e597cda2793641de7f4bc))
 
 ### Bug Fixes
 
-- persist <select> current value through outerHTML round-trip ([26e570d](https://github.com/html2canvas/html2canvas/commit/26e570dd1514c55c76fea0d45e78afbae327cdff)), closes [#3](https://github.com/html2canvas/html2canvas/issues/3)
-- scale ancestor translate3d when offsetWidth/offsetHeight are both zero ([f99b98e](https://github.com/html2canvas/html2canvas/commit/f99b98e4b2a89425055adaaa394901e7ac40d6ac)), closes [#2](https://github.com/html2canvas/html2canvas/issues/2)
-- use clientWidth/clientHeight as default windowWidth/windowHeight ([e1f461e](https://github.com/html2canvas/html2canvas/commit/e1f461ea527fe4180310bf6b3f7d056aa9170b45)), closes [#1](https://github.com/html2canvas/html2canvas/issues/1)
+- persist `<select>` current value through `outerHTML` round-trip ([26e570d](https://github.com/html2canvas/html2canvas/commit/26e570dd1514c55c76fea0d45e78afbae327cdff)), closes [#3](https://github.com/html2canvas/html2canvas/issues/3)
+- scale ancestor `translate3d` when offsetWidth/offsetHeight are both zero ([f99b98e](https://github.com/html2canvas/html2canvas/commit/f99b98e4b2a89425055adaaa394901e7ac40d6ac)), closes [#2](https://github.com/html2canvas/html2canvas/issues/2)
+- use `clientWidth`/`clientHeight` as default `windowWidth`/`windowHeight` ([e1f461e](https://github.com/html2canvas/html2canvas/commit/e1f461ea527fe4180310bf6b3f7d056aa9170b45)), closes [#1](https://github.com/html2canvas/html2canvas/issues/1)
 
 ### Refactoring
 
-- break all circular dependencies in src/ ([63db513](https://github.com/html2canvas/html2canvas/commit/63db513c58c60bf01cbe733beb661b45851c084b))
-- replace css-line-break and text-segmentation with native APIs ([b5ccea9](https://github.com/html2canvas/html2canvas/commit/b5ccea93f61f779d6e8ac2f06d8044ade3d1af5f))
+- break all circular dependencies in `src/` ([63db513](https://github.com/html2canvas/html2canvas/commit/63db513c58c60bf01cbe733beb661b45851c084b))
+- replace `css-line-break` and `text-segmentation` with native APIs ([b5ccea9](https://github.com/html2canvas/html2canvas/commit/b5ccea93f61f779d6e8ac2f06d8044ade3d1af5f))
 
 ## [1.15.0](https://github.com/html2canvas/html2canvas/compare/v1.14.0...v1.15.0) (2026-11-29)
 

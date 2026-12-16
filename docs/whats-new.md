@@ -12,6 +12,14 @@ This page summarises every release since the fork from the original **html2canva
 
 ---
 
+## Unreleased
+
+### Fixes
+
+- **Clone-phase performance** — reading `-webkit-box-reflect` used to scan every stylesheet rule for every cloned element, making the clone step O(elements × rules) on large pages (about 80 s with Bootstrap-sized stylesheets and several thousand nodes). The rules declaring the property are now collected once per capture and only that list is matched per element, with unchanged rendering results (issue [#4](https://github.com/html2canvas/html2canvas/issues/4)).
+
+---
+
 ## v1.16.0 — 2026-12-05
 
 ### Features

@@ -199,7 +199,8 @@ Below is a list of all the supported CSS properties and values.
     - `above`, `below`, `left`, `right` directions
     - length and percentage offset
     - optional gradient mask (linear-gradient fade supported; URL masks skipped)
-    - **Firefox**: `-webkit-box-reflect` must be set as an **inline style** (`style="-webkit-box-reflect: ..."`) to be captured. Firefox strips unknown CSS properties from its CSSOM, so stylesheet-defined values cannot be read. Inline values are extracted from the raw `style` HTML attribute before Firefox discards them.
+    - values are read from the computed style (Chromium/WebKit), from the raw inline `style` attribute, or from stylesheet rules declaring the property. Stylesheet rules are collected once per capture, so pages with large stylesheets are not scanned per element.
+    - **Firefox**: Firefox strips unknown CSS properties from its CSSOM, so values are recovered from the raw inline `style` HTML attribute and from the raw `cssText` of matching stylesheet rules, which Firefox keeps intact.
 
 ## Values
 
